@@ -11,8 +11,8 @@ Mini-apps never import each other. They meet only through the **host**, an objec
 
 Two sibling repositories use this one:
 
-- `../examples`: a minimal shell and four small mini-apps, one idea each. Start there.
-- `../demo`: an arcade super app with a registry server, eight mini-apps and an Android app.
+- [superapp-examples](https://github.com/AdityaGhosh2002/superapp-examples) (`../examples`): a minimal shell and four small mini-apps, one idea each. Start there.
+- [superapp-demo](https://github.com/AdityaGhosh2002/superapp-demo) (`../demo`): an arcade super app with a registry server, eight mini-apps and an Android app.
 
 ## Contents
 
