@@ -1,4 +1,4 @@
-# @superapp/framework
+# lynx-superapp
 
 Micro-frontends for mobile, built on [Lynx](https://lynxjs.org) (ReactLynx + Rspeedy).
 
@@ -24,7 +24,7 @@ Two sibling repositories use this one:
 - [The shared SQL database](#the-shared-sql-database)
 - [Running a web page as a mini-app](#running-a-web-page-as-a-mini-app)
 - [Design patterns](#design-patterns)
-- [Using it from another repository](#using-it-from-another-repository)
+- [Installing](#installing)
 - [Tests](#tests)
 - [Limits](#limits)
 
@@ -32,13 +32,13 @@ Two sibling repositories use this one:
 
 | Import | For | What it gives |
 |---|---|---|
-| `@superapp/framework` | everyone | Types only: `MiniAppProps`, `HostApi`, `MiniAppManifest`, `Permission`, `HostSql`, ... |
-| `@superapp/framework/host` | shells | `SuperAppProvider`, `useSuperApp`, `MiniAppView`, and the extension points |
-| `@superapp/framework/miniapp` | mini-apps | `useSharedState`, `useHostEvent`, `useSqlQuery`, `bridgeStore`, `isPermissionError` |
-| `@superapp/framework/sqlite` | shells | `SqliteEngine`: SQLite running inside the app, as the engine behind `host.sql` |
-| `@superapp/framework/webview` | mini-apps | `useWebview` and keyboard scripts, for running a web page as a mini-app |
-| `@superapp/framework/config` | build | `defineShellConfig`, `defineMiniAppConfig` (Rspeedy presets) |
-| `@superapp/framework/registry` | servers | `resolveRegistry`: builds the registry response |
+| `lynx-superapp` | everyone | Types only: `MiniAppProps`, `HostApi`, `MiniAppManifest`, `Permission`, `HostSql`, ... |
+| `lynx-superapp/host` | shells | `SuperAppProvider`, `useSuperApp`, `MiniAppView`, and the extension points |
+| `lynx-superapp/miniapp` | mini-apps | `useSharedState`, `useHostEvent`, `useSqlQuery`, `bridgeStore`, `isPermissionError` |
+| `lynx-superapp/sqlite` | shells | `SqliteEngine`: SQLite running inside the app, as the engine behind `host.sql` |
+| `lynx-superapp/webview` | mini-apps | `useWebview` and keyboard scripts, for running a web page as a mini-app |
+| `lynx-superapp/config` | build | `defineShellConfig`, `defineMiniAppConfig` (Rspeedy presets) |
+| `lynx-superapp/registry` | servers | `resolveRegistry`: builds the registry response |
 
 ## Architecture
 
@@ -109,15 +109,15 @@ flowchart LR
 
 ```ts
 // lynx.config.ts
-import { defineShellConfig } from '@superapp/framework/config';
+import { defineShellConfig } from 'lynx-superapp/config';
 export default defineShellConfig(); // or { registryUrl }
 ```
 
 ```tsx
 // src/index.tsx
 import { root } from '@lynx-js/react';
-import { SuperAppProvider } from '@superapp/framework/host';
-import { SqliteEngine } from '@superapp/framework/sqlite';
+import { SuperAppProvider } from 'lynx-superapp/host';
+import { SqliteEngine } from 'lynx-superapp/sqlite';
 
 function createDatabase() {
   'background only'; // keep SQLite off the thread that draws
@@ -133,7 +133,7 @@ root.render(
 
 ```tsx
 // src/App.tsx
-import { MiniAppView, useSuperApp } from '@superapp/framework/host';
+import { MiniAppView, useSuperApp } from 'lynx-superapp/host';
 
 export function App() {
   const { widgets, route, toast, host } = useSuperApp();
@@ -161,13 +161,13 @@ Everything the shell can replace is a prop of `SuperAppProvider`, each with a de
 
 ```ts
 // lynx.config.ts
-import { defineMiniAppConfig } from '@superapp/framework/config';
+import { defineMiniAppConfig } from 'lynx-superapp/config';
 export default defineMiniAppConfig({ port: 3100 }); // must match its registry entry
 ```
 
 ```tsx
 // src/index.tsx: the shell mounts the default export
-import type { MiniAppProps } from '@superapp/framework';
+import type { MiniAppProps } from 'lynx-superapp';
 
 export default function App({ mode, host, params, Embed }: MiniAppProps) {
   return (
@@ -216,7 +216,7 @@ flowchart LR
 ```
 
 ```ts
-import { bridgeStore } from '@superapp/framework/miniapp';
+import { bridgeStore } from 'lynx-superapp/miniapp';
 import { createStore } from 'zustand/vanilla';
 
 const walletStore = createStore<WalletState>()(/* ... */);
@@ -284,7 +284,7 @@ Two layers:
 
 ### `SqliteEngine`: SQLite inside the app
 
-`@superapp/framework/sqlite` is an engine that runs SQLite in the app's JavaScript runtime (the [sql.js](https://github.com/sql-js/sql.js) asm.js build, pinned to 1.17.0). Queries make no network round trip and need no native module, so it also works in Lynx Explorer.
+`lynx-superapp/sqlite` is an engine that runs SQLite in the app's JavaScript runtime (the [sql.js](https://github.com/sql-js/sql.js) asm.js build, pinned to 1.17.0). Queries make no network round trip and need no native module, so it also works in Lynx Explorer.
 
 ```ts
 new SqliteEngine({
@@ -304,7 +304,7 @@ It adds about 1.4 MB of JavaScript to the shell, so import it only where the eng
 
 ## Running a web page as a mini-app
 
-`@superapp/framework/webview` lets a mini-app be an existing web page in a Lynx `<webview>`:
+`lynx-superapp/webview` lets a mini-app be an existing web page in a Lynx `<webview>`:
 
 ```tsx
 const page = useWebview<Message>({
@@ -316,7 +316,7 @@ useHostEvent(host, 'input:key', ({ key, phase }) => page.run(keyPressScript(key,
 <webview ref={page.ref} bindload={page.bindload} bindmessage={page.bindmessage} html={html} />
 ```
 
-The page talks out with `window.postMessage(JSON.stringify(...))`; the mini-app talks in by running scripts. `KEYBOARD_BRIDGE_SCRIPT` turns `keyPressScript` calls into real keyboard events, so a keyboard-driven page needs no changes. The scripts are also exported as plain JavaScript from `@superapp/framework/webview/scripts`, for tests that run the page in Node.
+The page talks out with `window.postMessage(JSON.stringify(...))`; the mini-app talks in by running scripts. `KEYBOARD_BRIDGE_SCRIPT` turns `keyPressScript` calls into real keyboard events, so a keyboard-driven page needs no changes. The scripts are also exported as plain JavaScript from `lynx-superapp/webview/scripts`, for tests that run the page in Node.
 
 ## Design patterns
 
@@ -331,14 +331,22 @@ The page talks out with `window.postMessage(JSON.stringify(...))`; the mini-app 
 
 SOLID, briefly: `HostApi` is composed of small interfaces (`HostEvents`, `HostSql`, ...), and hooks take `Pick<HostApi, 'sql'>`-style arguments, so code depends only on what it uses. `SuperAppProvider` is the composition root, the one place concrete classes are chosen; everything else depends on the interfaces in `src/host/core/services.ts`. New behaviour arrives as a new decorator or strategy rather than as an edit to an existing class.
 
-## Using it from another repository
+## Installing
 
-The package is not published. The demo and examples install it from the sibling folder:
+```sh
+npm install lynx-superapp
+```
+
+It needs `@lynx-js/react` and `@lynx-js/rspeedy` in the project, which a ReactLynx project already has. The package ships TypeScript source (`src/`); the Rspeedy presets in `lynx-superapp/config` compile it as part of the shell's or mini-app's build.
+
+### Working on the framework next to an app
+
+The demo and examples repositories install it from a sibling checkout instead of from npm, so they always run the local source:
 
 ```jsonc
 // package.json of the consuming workspace
-"dependencies": { "@superapp/framework": "file:../framework" },
-"overrides":    { "@superapp/framework": "$@superapp/framework" }
+"dependencies": { "lynx-superapp": "file:../framework" },
+"overrides":    { "lynx-superapp": "$lynx-superapp" }
 ```
 
 ```ini
@@ -349,10 +357,8 @@ install-links=true
 `install-links` makes npm copy the package instead of linking it, so the consumer resolves `@lynx-js/react` from its own `node_modules`. The cost is that changes here are not seen until the consumer runs:
 
 ```sh
-npm run framework:update   # npm install @superapp/framework@file:../framework --install-links
+npm run framework:update   # npm install lynx-superapp@file:../framework --install-links
 ```
-
-The package ships TypeScript source (`src/`); the consumer's Rspeedy build compiles it.
 
 ## Tests
 
@@ -362,6 +368,10 @@ npm test        # 46 tests, Node's built-in runner
 ```
 
 They cover the host stack and permissions, `SqlDatabase`, `SqliteEngine` (including opening a saved snapshot with Node's own `node:sqlite`), the store bridge with Redux- and Zustand-shaped stores, and the web view scripts. The tests import the TypeScript source directly, which needs a recent Node (run here on Node 25).
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE). The SQLite engine uses [sql.js](https://github.com/sql-js/sql.js) (MIT).
 
 ## Limits
 

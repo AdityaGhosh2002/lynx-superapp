@@ -49,7 +49,7 @@ export interface CatalogProvider {
 
 /**
  * Runs SQL. The shell chooses the engine: SQLite inside the app
- * (`@superapp/framework/sqlite`), a server, a native module.
+ * (`lynx-superapp/sqlite`), a server, a native module.
  * Calls arrive one at a time, in order; `SqlDatabase` sees to that.
  */
 export interface SqlEngine {

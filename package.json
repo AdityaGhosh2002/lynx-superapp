@@ -1,9 +1,22 @@
 {
-  "name": "@superapp/framework",
+  "name": "lynx-superapp",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "Micro-frontends for Lynx: a shell that loads independently deployed mini-apps, embedded or as routes.",
+  "keywords": [
+    "lynx",
+    "reactlynx",
+    "super-app",
+    "mini-app",
+    "micro-frontend",
+    "rspeedy",
+    "sqlite"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AdityaGhosh2002/superapp-framework.git"
+  },
   "scripts": {
     "test": "node --import ./tools/ts-resolve.js --test"
   },
@@ -49,7 +62,6 @@
     "src",
     "config",
     "registry",
-    "webview",
-    "tools"
+    "webview"
   ]
 }

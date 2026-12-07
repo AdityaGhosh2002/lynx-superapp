@@ -2,12 +2,12 @@
  * The contract between a shell and its mini-apps.
  * Types only: import with `import type` so nothing from here is bundled.
  *
- * - `@superapp/framework/host`     runtime for the shell (ReactLynx)
- * - `@superapp/framework/miniapp`  hooks for mini-apps (ReactLynx)
- * - `@superapp/framework/webview`  running a web page as a mini-app
- * - `@superapp/framework/sqlite`   SQLite inside the app, as the shell's SQL engine
- * - `@superapp/framework/config`   build presets for shells and mini-apps
- * - `@superapp/framework/registry` helpers for the registry server
+ * - `lynx-superapp/host`     runtime for the shell (ReactLynx)
+ * - `lynx-superapp/miniapp`  hooks for mini-apps (ReactLynx)
+ * - `lynx-superapp/webview`  running a web page as a mini-app
+ * - `lynx-superapp/sqlite`   SQLite inside the app, as the shell's SQL engine
+ * - `lynx-superapp/config`   build presets for shells and mini-apps
+ * - `lynx-superapp/registry` helpers for the registry server
  */
 
 import type { ComponentType } from 'react';
