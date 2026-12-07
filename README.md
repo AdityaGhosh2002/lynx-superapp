@@ -1,5 +1,15 @@
 # lynx-superapp
 
+[![npm version](https://img.shields.io/npm/v/lynx-superapp)](https://www.npmjs.com/package/lynx-superapp)
+[![npm downloads](https://img.shields.io/npm/dm/lynx-superapp)](https://www.npmjs.com/package/lynx-superapp)
+[![licence](https://img.shields.io/npm/l/lynx-superapp)](LICENSE)
+
+Published on npm as [**lynx-superapp**](https://www.npmjs.com/package/lynx-superapp):
+
+```sh
+npm install lynx-superapp
+```
+
 Micro-frontends for mobile, built on [Lynx](https://lynxjs.org) (ReactLynx + Rspeedy).
 
 A **shell** app loads independently built and deployed **mini-apps** at runtime, from a list served by a **registry**. A mini-app can be mounted two ways, and can support either or both:

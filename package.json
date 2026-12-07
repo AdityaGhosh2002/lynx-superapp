@@ -17,6 +17,10 @@
     "type": "git",
     "url": "git+https://github.com/AdityaGhosh2002/lynx-superapp.git"
   },
+  "homepage": "https://github.com/AdityaGhosh2002/lynx-superapp#readme",
+  "bugs": {
+    "url": "https://github.com/AdityaGhosh2002/lynx-superapp/issues"
+  },
   "scripts": {
     "test": "node --import ./tools/ts-resolve.js --test"
   },
