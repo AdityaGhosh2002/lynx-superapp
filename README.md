@@ -4,7 +4,12 @@
 [![npm downloads](https://img.shields.io/npm/dm/lynx-superapp)](https://www.npmjs.com/package/lynx-superapp)
 [![licence](https://img.shields.io/npm/l/lynx-superapp)](LICENSE)
 
-Published on npm as [**lynx-superapp**](https://www.npmjs.com/package/lynx-superapp):
+Published on npm as [**lynx-superapp**](https://www.npmjs.com/package/lynx-superapp).
+
+- Package page: https://www.npmjs.com/package/lynx-superapp
+- Source: https://github.com/AdityaGhosh2002/lynx-superapp
+
+Install it with:
 
 ```sh
 npm install lynx-superapp
