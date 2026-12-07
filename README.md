@@ -9,10 +9,10 @@ A **shell** app loads independently built and deployed **mini-apps** at runtime,
 
 Mini-apps never import each other. They meet only through the **host**, an object the shell hands to each of them, limited to the permissions in that mini-app's registry entry.
 
-Two sibling repositories use this one:
+Two repositories use it:
 
-- [superapp-examples](https://github.com/AdityaGhosh2002/superapp-examples) (`../examples`): a minimal shell and four small mini-apps, one idea each. Start there.
-- [superapp-demo](https://github.com/AdityaGhosh2002/superapp-demo) (`../demo`): an arcade super app with a registry server, eight mini-apps and an Android app.
+- [superapp-examples](https://github.com/AdityaGhosh2002/superapp-examples): a minimal shell and four small mini-apps, one idea each. Start there.
+- [superapp-demo](https://github.com/AdityaGhosh2002/superapp-demo): an arcade super app with a registry server, eight mini-apps and an Android app.
 
 ## Contents
 
@@ -341,24 +341,14 @@ It needs `@lynx-js/react` and `@lynx-js/rspeedy` in the project, which a ReactLy
 
 ### Working on the framework next to an app
 
-The demo and examples repositories install it from a sibling checkout instead of from npm, so they always run the local source:
-
-```jsonc
-// package.json of the consuming workspace
-"dependencies": { "lynx-superapp": "file:../framework" },
-"overrides":    { "lynx-superapp": "$lynx-superapp" }
-```
-
-```ini
-# .npmrc
-install-links=true
-```
-
-`install-links` makes npm copy the package instead of linking it, so the consumer resolves `@lynx-js/react` from its own `node_modules`. The cost is that changes here are not seen until the consumer runs:
+The demo and examples repositories depend on the published package. To try a local change in one of them, install this checkout as a copy:
 
 ```sh
-npm run framework:update   # npm install lynx-superapp@file:../framework --install-links
+# in the app's repository, with this one cloned beside it
+npm install ../lynx-superapp --install-links
 ```
+
+`--install-links` makes npm copy the package instead of linking it, so the app resolves `@lynx-js/react` from its own `node_modules`. Run it again after each change, and `npm install lynx-superapp@^0.1.0` to return to the published version.
 
 ## Tests
 
@@ -379,4 +369,4 @@ Apache-2.0. See [LICENSE](LICENSE). The SQLite engine uses [sql.js](https://gith
 - Shared SQL has no per-table permissions: a mini-app with `sql` can read and write every table.
 - `SqliteEngine` keeps the whole database in memory and saves the whole file, which suits small databases (a few MB). sql.js's asm.js build is deprecated upstream in favour of WebAssembly, which Lynx's runtime does not offer; the version is pinned for that reason.
 - Shared state lives in memory and is lost when the shell closes. Use storage or SQL for anything that must last.
-- iOS and HarmonyOS shells have not been built or tested. See `../demo` for what has been verified on Android.
+- iOS and HarmonyOS shells have not been built or tested. See the [demo](https://github.com/AdityaGhosh2002/superapp-demo#what-has-been-verified) for what has been verified on Android.
