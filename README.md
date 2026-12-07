@@ -1,0 +1,372 @@
+# @superapp/framework
+
+Micro-frontends for mobile, built on [Lynx](https://lynxjs.org) (ReactLynx + Rspeedy).
+
+A **shell** app loads independently built and deployed **mini-apps** at runtime, from a list served by a **registry**. A mini-app can be mounted two ways, and can support either or both:
+
+- **embedded**: rendered inline as a widget inside a shell screen
+- **route**: opened as its own full-screen page on the shell's navigation stack
+
+Mini-apps never import each other. They meet only through the **host**, an object the shell hands to each of them, limited to the permissions in that mini-app's registry entry.
+
+Two sibling repositories use this one:
+
+- `../examples`: a minimal shell and four small mini-apps, one idea each. Start there.
+- `../demo`: an arcade super app with a registry server, eight mini-apps and an Android app.
+
+## Contents
+
+- [Entry points](#entry-points)
+- [Architecture](#architecture)
+- [Writing a shell](#writing-a-shell)
+- [Writing a mini-app](#writing-a-mini-app)
+- [Shared state and the store bridge](#shared-state-and-the-store-bridge)
+- [The shared SQL database](#the-shared-sql-database)
+- [Running a web page as a mini-app](#running-a-web-page-as-a-mini-app)
+- [Design patterns](#design-patterns)
+- [Using it from another repository](#using-it-from-another-repository)
+- [Tests](#tests)
+- [Limits](#limits)
+
+## Entry points
+
+| Import | For | What it gives |
+|---|---|---|
+| `@superapp/framework` | everyone | Types only: `MiniAppProps`, `HostApi`, `MiniAppManifest`, `Permission`, `HostSql`, ... |
+| `@superapp/framework/host` | shells | `SuperAppProvider`, `useSuperApp`, `MiniAppView`, and the extension points |
+| `@superapp/framework/miniapp` | mini-apps | `useSharedState`, `useHostEvent`, `useSqlQuery`, `bridgeStore`, `isPermissionError` |
+| `@superapp/framework/sqlite` | shells | `SqliteEngine`: SQLite running inside the app, as the engine behind `host.sql` |
+| `@superapp/framework/webview` | mini-apps | `useWebview` and keyboard scripts, for running a web page as a mini-app |
+| `@superapp/framework/config` | build | `defineShellConfig`, `defineMiniAppConfig` (Rspeedy presets) |
+| `@superapp/framework/registry` | servers | `resolveRegistry`: builds the registry response |
+
+## Architecture
+
+### The pieces
+
+```mermaid
+flowchart LR
+  subgraph Phone["Phone"]
+    subgraph Shell["Shell app (one Lynx bundle)"]
+      Provider["SuperAppProvider"]
+      View["MiniAppView"]
+      Services["Host services<br/>events, state, storage, sql,<br/>catalog, navigation, toast"]
+    end
+    A["Mini-app A<br/>(lazy bundle)"]
+    B["Mini-app B<br/>(lazy bundle)"]
+  end
+  Registry["Registry<br/>(list of mini-apps)"]
+  CDN["Bundle servers<br/>(one per mini-app)"]
+
+  Provider -- "1. load the list" --> Registry
+  View -- "2. download bundle by URL" --> CDN
+  View -- "3. mount with a host" --> A
+  View --> B
+  A -- "host calls" --> Services
+  B -- "host calls" --> Services
+```
+
+1. `SuperAppProvider` asks its `RegistryClient` for the mini-app list.
+2. `MiniAppView` asks the `BundleLoader` for a mini-app's component. By default that is a Lynx lazy bundle downloaded from the manifest's URL, so a mini-app can be redeployed without rebuilding the shell.
+3. The component is mounted with `MiniAppProps`: its `mode`, its `params`, an `Embed` component, and its own `host`.
+
+### The host is a stack of decorators
+
+Every mini-app gets its own `host`. `HostFactory` builds it in layers:
+
+```mermaid
+flowchart LR
+  M["Mini-app code"] --> S["Sealed host<br/>(frozen, bound functions)"]
+  S --> D["Shell's decorators<br/>e.g. traceHostCalls"]
+  D --> G["PermissionGuard<br/>(mini-apps only)"]
+  G --> Base["BaseHost<br/>(facade)"]
+  Base --> E["EventBus"]
+  Base --> St["StateStore"]
+  Base --> Ns["NamespacedStorage → StorageAdapter"]
+  Base --> Q["SqlDatabase → SqlEngine"]
+  Base --> O["navigation, identity,<br/>catalog, notifier"]
+```
+
+- `BaseHost` is a facade over the shell's services. It stamps events with the caller's id and prefixes storage keys with it, so storage is private per mini-app.
+- `PermissionGuard` refuses anything the manifest did not declare, with an error whose `name` is `PermissionError`. Navigation needs no permission.
+- The shell's own decorators sit outside the guard: they see every call, including refused ones, and cannot weaken the guard.
+- The result is sealed into a frozen object of bound functions, so `const { open } = host` works.
+
+### Permissions
+
+| Permission | Unlocks |
+|---|---|
+| `events` | `host.events.emit` / `on` |
+| `state` | `host.state.get` / `set` / `subscribe` |
+| `storage` | `host.storage` (private to the mini-app) |
+| `user` | `host.user()` |
+| `toast` | `host.toast()` |
+| `catalog` | `host.catalog.list()` |
+| `embed` | the `Embed` component (mount other mini-apps inside itself) |
+| `sql` | `host.sql` (the shared database) |
+
+## Writing a shell
+
+```ts
+// lynx.config.ts
+import { defineShellConfig } from '@superapp/framework/config';
+export default defineShellConfig(); // or { registryUrl }
+```
+
+```tsx
+// src/index.tsx
+import { root } from '@lynx-js/react';
+import { SuperAppProvider } from '@superapp/framework/host';
+import { SqliteEngine } from '@superapp/framework/sqlite';
+
+function createDatabase() {
+  'background only'; // keep SQLite off the thread that draws
+  return new SqliteEngine();
+}
+
+root.render(
+  <SuperAppProvider user={{ id: 'u1', name: 'Ada' }} sql={createDatabase}>
+    <App />
+  </SuperAppProvider>,
+);
+```
+
+```tsx
+// src/App.tsx
+import { MiniAppView, useSuperApp } from '@superapp/framework/host';
+
+export function App() {
+  const { widgets, route, toast, host } = useSuperApp();
+  if (route?.app) {
+    return <MiniAppView key={route.key} app={route.app} mode="route" params={route.params} />;
+  }
+  return widgets.map((app) => <MiniAppView key={app.id} app={app} mode="embedded" />);
+}
+```
+
+The framework renders no UI of its own: the page header, the toast, and the loading and error states are the shell's.
+
+Everything the shell can replace is a prop of `SuperAppProvider`, each with a default:
+
+| Prop | Interface | Default |
+|---|---|---|
+| `registry` | URL or `RegistryClient` | `HttpRegistryClient` on the URL injected by `defineShellConfig`. `StaticRegistryClient` takes a fixed list. |
+| `storage` | `StorageAdapter` | `MemoryStorage` |
+| `sql` | `SqlEngine` or a function returning one | none: `host.sql` calls fail |
+| `loader` | `BundleLoader` | `LazyBundleLoader` |
+| `decorators` | `HostDecoratorFactory[]` | none. `traceHostCalls(tracer)` is provided. |
+| `user`, `toastDuration`, `renderLoading`, `renderError` | | |
+
+## Writing a mini-app
+
+```ts
+// lynx.config.ts
+import { defineMiniAppConfig } from '@superapp/framework/config';
+export default defineMiniAppConfig({ port: 3100 }); // must match its registry entry
+```
+
+```tsx
+// src/index.tsx: the shell mounts the default export
+import type { MiniAppProps } from '@superapp/framework';
+
+export default function App({ mode, host, params, Embed }: MiniAppProps) {
+  return (
+    <view bindtap={() => host.open('tasks')}>
+      <text>{mode === 'embedded' ? 'Widget' : 'Page'}</text>
+    </view>
+  );
+}
+```
+
+Its registry entry declares what it may do:
+
+```ts
+{ id: 'progress', name: 'Progress', modes: ['embedded'], permissions: ['sql'], url: '...' }
+```
+
+A mini-app with the `embed` permission can mount other mini-apps with `<Embed id="snake" />`, so a page can be composed of other mini-apps.
+
+## Shared state and the store bridge
+
+Mini-apps have three ways to share, in increasing weight:
+
+| | Shape | Good for | API |
+|---|---|---|---|
+| **Events** | topic + payload, not kept | "something happened" | `host.events`, `useHostEvent` |
+| **Shared state** | key → latest value, in memory | "the current value of X" | `host.state`, `useSharedState` |
+| **Shared SQL** | tables, queryable, can persist | records several mini-apps query | `host.sql`, `useSqlQuery` |
+
+The framework does **not** impose a state library. A mini-app keeps its own store, in whatever library it likes, and uses `bridgeStore` to choose what crosses to the shell:
+
+```mermaid
+flowchart LR
+  subgraph MiniApp["Mini-app (private)"]
+    Store["Its own store<br/>Zustand, Redux, anything with<br/>getState() and subscribe()"]
+  end
+  Bridge["bridgeStore"]
+  subgraph Host["Shell (shared)"]
+    State["host.state<br/>key → value"]
+    Events["host.events<br/>topics"]
+  end
+
+  Store -- "publish: selector → key" --> Bridge --> State
+  State -- "consume: key → store action" --> Bridge
+  Events -- "on: topic → store action" --> Bridge
+  Bridge --> Store
+```
+
+```ts
+import { bridgeStore } from '@superapp/framework/miniapp';
+import { createStore } from 'zustand/vanilla';
+
+const walletStore = createStore<WalletState>()(/* ... */);
+
+const disconnect = bridgeStore(host, walletStore, {
+  // store → shared state: written now and after every store change
+  publish: { 'wallet:balance': (state) => state.balance },
+  // shared state → store: called with the current value and on every change
+  consume: { 'game:score': (value) => store.getState().setCurrent(Number(value)) },
+  // events → store
+  on: { 'tasks:completed': () => walletStore.getState().credit(1, 'Reward') },
+});
+```
+
+The bridge needs only `getState()` and `subscribe(listener)`, the shape Redux and Zustand stores already have; anything else is wrapped in an object with those two methods. `host.state.set` ignores unchanged values, so `publish` and `consume` on the same key cannot loop. Only what is listed crosses; the rest of the store stays private.
+
+In a component that does not need a store, `useSharedState(host, key)` returns `[value, set]` and re-renders on change.
+
+## The shared SQL database
+
+`host.sql` is one database shared by the shell and every mini-app with the `sql` permission. Mini-apps that use the same tables agree on them the way they agree on event topics.
+
+```ts
+await host.sql.batch([                       // one transaction: all or nothing
+  { sql: 'CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, title TEXT, done INTEGER)' },
+  { sql: 'INSERT INTO tasks (title) VALUES (?)', params: ['First'] },
+]);
+const changed = await host.sql.run('UPDATE tasks SET done = 1 WHERE id = ?', [1]);
+const rows = await host.sql.query<{ title: string }>('SELECT title FROM tasks');
+const stop = host.sql.subscribe(() => { /* someone wrote: query again */ });
+```
+
+`useSqlQuery(host, sql, params)` wraps this into a live query. It returns `{ rows, loading, error }` and runs again whenever anyone writes:
+
+```tsx
+const { rows } = useSqlQuery<Totals>(host, 'SELECT COUNT(*) AS total, SUM(done) AS done FROM tasks');
+```
+
+```mermaid
+sequenceDiagram
+  participant T as Tasks mini-app
+  participant H as host.sql (guard, decorators)
+  participant D as SqlDatabase
+  participant E as SqlEngine (SqliteEngine)
+  participant P as Progress mini-app
+
+  P->>H: useSqlQuery(SELECT ...)
+  H->>D: query
+  D->>E: query
+  E-->>P: rows
+  T->>H: run(UPDATE tasks ...)
+  H->>D: run (queued behind earlier calls)
+  D->>E: run
+  E-->>D: rows changed
+  D-->>P: notify subscribers
+  P->>H: query again
+  E-->>P: fresh rows
+  E--)E: save a snapshot (debounced)
+```
+
+Two layers:
+
+- **`SqlDatabase`** (always there) runs calls one at a time in order, notifies subscribers after writes, creates the engine the first time it is needed, and refuses `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and `RELEASE` outside `batch`, so one mini-app cannot leave a transaction open over another's calls.
+- **`SqlEngine`** (the shell's choice) actually runs SQL. It is a three-method interface (`query`, `run`, `transaction`), so a shell can put a native SQLite module or a server behind it.
+
+### `SqliteEngine`: SQLite inside the app
+
+`@superapp/framework/sqlite` is an engine that runs SQLite in the app's JavaScript runtime (the [sql.js](https://github.com/sql-js/sql.js) asm.js build, pinned to 1.17.0). Queries make no network round trip and need no native module, so it also works in Lynx Explorer.
+
+```ts
+new SqliteEngine({
+  snapshots,            // SnapshotStore: { load(): Promise<Uint8Array | null>; save(file) }. Omit for memory only.
+  saveDelay: 400,       // ms to wait after the last write before saving
+  statementCache: 64,   // prepared statements kept, least recently used dropped
+  onSaveError,          // called if a save fails
+});
+```
+
+- Prepared statements are cached by SQL text, so a repeated query is not parsed again.
+- The whole database file is handed to the `SnapshotStore` after writes, debounced; `flush()` saves at once. The file is a normal SQLite file.
+- If loading the snapshot fails, the engine refuses to start instead of starting empty and later overwriting good data.
+- `bytesToBase64` / `base64ToBytes` are exported for snapshot stores that send the file as JSON.
+
+It adds about 1.4 MB of JavaScript to the shell, so import it only where the engine is created, inside a `'background only'` function.
+
+## Running a web page as a mini-app
+
+`@superapp/framework/webview` lets a mini-app be an existing web page in a Lynx `<webview>`:
+
+```tsx
+const page = useWebview<Message>({
+  scripts: [KEYBOARD_BRIDGE_SCRIPT],                     // injected after each load
+  onMessage: (message) => host.state.set('game:score', message.score),
+});
+useHostEvent(host, 'input:key', ({ key, phase }) => page.run(keyPressScript(key, phase)));
+
+<webview ref={page.ref} bindload={page.bindload} bindmessage={page.bindmessage} html={html} />
+```
+
+The page talks out with `window.postMessage(JSON.stringify(...))`; the mini-app talks in by running scripts. `KEYBOARD_BRIDGE_SCRIPT` turns `keyPressScript` calls into real keyboard events, so a keyboard-driven page needs no changes. The scripts are also exported as plain JavaScript from `@superapp/framework/webview/scripts`, for tests that run the page in Node.
+
+## Design patterns
+
+| Pattern | Where | Why |
+|---|---|---|
+| Decorator | `PermissionGuard`, `TracingHost`, `NamespacedStorage`, base `HostDecorator` | Add permissions, tracing and key prefixes without conditions inside the host |
+| Factory | `HostFactory` | One place assembles each caller's host stack |
+| Facade | `BaseHost` | One `HostApi` over many services |
+| Observer | `EventBus`, `StateStore`, `SqlDatabase.subscribe` | Mini-apps react to each other without references |
+| Strategy | `RegistryClient`, `BundleLoader`, `StorageAdapter`, `SqlEngine`, `SnapshotStore` | The shell swaps how things are done |
+| Adapter | `bridgeStore` | Any store library fits the host's state and events |
+
+SOLID, briefly: `HostApi` is composed of small interfaces (`HostEvents`, `HostSql`, ...), and hooks take `Pick<HostApi, 'sql'>`-style arguments, so code depends only on what it uses. `SuperAppProvider` is the composition root, the one place concrete classes are chosen; everything else depends on the interfaces in `src/host/core/services.ts`. New behaviour arrives as a new decorator or strategy rather than as an edit to an existing class.
+
+## Using it from another repository
+
+The package is not published. The demo and examples install it from the sibling folder:
+
+```jsonc
+// package.json of the consuming workspace
+"dependencies": { "@superapp/framework": "file:../framework" },
+"overrides":    { "@superapp/framework": "$@superapp/framework" }
+```
+
+```ini
+# .npmrc
+install-links=true
+```
+
+`install-links` makes npm copy the package instead of linking it, so the consumer resolves `@lynx-js/react` from its own `node_modules`. The cost is that changes here are not seen until the consumer runs:
+
+```sh
+npm run framework:update   # npm install @superapp/framework@file:../framework --install-links
+```
+
+The package ships TypeScript source (`src/`); the consumer's Rspeedy build compiles it.
+
+## Tests
+
+```sh
+npm install
+npm test        # 46 tests, Node's built-in runner
+```
+
+They cover the host stack and permissions, `SqlDatabase`, `SqliteEngine` (including opening a saved snapshot with Node's own `node:sqlite`), the store bridge with Redux- and Zustand-shaped stores, and the web view scripts. The tests import the TypeScript source directly, which needs a recent Node (run here on Node 25).
+
+## Limits
+
+- Permissions are enforced in JavaScript, on the host object. Mini-apps run in the shell's runtime, so this guards against mistakes and keeps contracts honest; it is not a security sandbox against hostile code.
+- Shared SQL has no per-table permissions: a mini-app with `sql` can read and write every table.
+- `SqliteEngine` keeps the whole database in memory and saves the whole file, which suits small databases (a few MB). sql.js's asm.js build is deprecated upstream in favour of WebAssembly, which Lynx's runtime does not offer; the version is pinned for that reason.
+- Shared state lives in memory and is lost when the shell closes. Use storage or SQL for anything that must last.
+- iOS and HarmonyOS shells have not been built or tested. See `../demo` for what has been verified on Android.

@@ -1,0 +1,87 @@
+import type {
+  HostApi,
+  HostNavigation,
+  HostSql,
+  MiniAppManifest,
+  HostState,
+  HostUser,
+  Permission,
+  SqlRow,
+  SqlStatement,
+} from '../../index.js';
+
+/**
+ * The abstractions the host is built on. Everything in `core` and `decorators`
+ * depends on these interfaces, never on a concrete implementation, so each
+ * one can be replaced by the shell or by a test.
+ */
+
+/** Publishes events to subscribers. Implemented by `EventBus`. */
+export interface EventChannel {
+  publish(topic: string, payload: unknown, from: string): void;
+  subscribe(
+    topic: string,
+    handler: (payload: unknown, from: string) => void,
+  ): () => void;
+}
+
+/** Where mini-app storage is kept. Methods may be synchronous or return promises. */
+export interface StorageAdapter {
+  get(key: string): Promise<string | null> | string | null;
+  set(key: string, value: string): Promise<void> | void;
+  remove(key: string): Promise<void> | void;
+}
+
+/** Knows who is signed in. */
+export interface IdentityProvider {
+  current(): HostUser | null;
+}
+
+/** Shows a message on behalf of the shell or a mini-app. */
+export interface Notifier {
+  notify(message: string, from: string): void;
+}
+
+/** Knows which mini-apps are registered. */
+export interface CatalogProvider {
+  list(): MiniAppManifest[];
+}
+
+/**
+ * Runs SQL. The shell chooses the engine: SQLite inside the app
+ * (`@superapp/framework/sqlite`), a server, a native module.
+ * Calls arrive one at a time, in order; `SqlDatabase` sees to that.
+ */
+export interface SqlEngine {
+  /** Runs a statement that reads. */
+  query(statement: SqlStatement): Promise<SqlRow[]>;
+  /** Runs a statement that writes. Resolves with the number of rows changed. */
+  run(statement: SqlStatement): Promise<number>;
+  /** Runs the statements as one transaction. */
+  transaction(statements: readonly SqlStatement[]): Promise<void>;
+}
+
+/** Everything a host needs, supplied by the shell. */
+export interface HostServices {
+  navigation: HostNavigation;
+  events: EventChannel;
+  state: HostState;
+  storage: StorageAdapter;
+  identity: IdentityProvider;
+  notifier: Notifier;
+  catalog: CatalogProvider;
+  sql: HostSql;
+}
+
+/** Who a host is built for. */
+export interface Caller {
+  /** The mini-app's id, or `shell`. */
+  id: string;
+  permissions: readonly Permission[];
+}
+
+/**
+ * Wraps a host to add behaviour. Shells pass these to `SuperAppProvider` to
+ * extend every host without changing the framework.
+ */
+export type HostDecoratorFactory = (inner: HostApi, caller: Caller) => HostApi;
