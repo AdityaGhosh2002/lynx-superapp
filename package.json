@@ -15,7 +15,7 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/AdityaGhosh2002/superapp-framework.git"
+    "url": "git+https://github.com/AdityaGhosh2002/lynx-superapp.git"
   },
   "scripts": {
     "test": "node --import ./tools/ts-resolve.js --test"
