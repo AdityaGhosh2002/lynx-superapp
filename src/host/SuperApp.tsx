@@ -12,12 +12,15 @@ import type { ReactNode } from 'react';
 import type { HostApi, HostUser, MiniAppManifest } from '../index.js';
 import { EventBus } from './core/EventBus.js';
 import { HostFactory } from './core/HostFactory.js';
+import { Preloading } from './core/Preloading.js';
+import type { PreloadChoice } from './core/Preloading.js';
 import { RegistrySync } from './core/RegistrySync.js';
 import type { RegistryState } from './core/RegistrySync.js';
 import { SqlDatabase } from './core/SqlDatabase.js';
 import { StateStore } from './core/StateStore.js';
 import type {
   BackButton,
+  BundlePreloader,
   HostDecoratorFactory,
   NetworkStatus,
   SqlEngine,
@@ -154,6 +157,18 @@ export interface SuperAppProviderProps extends MiniAppUi {
    * shell is on its own screen.
    */
   backButton?: BackButton;
+  /**
+   * Fetches bundles ahead of time, such as `NativeBundlePreloader`. With it,
+   * the mini-apps chosen by `preload` are fetched as soon as a list arrives
+   * from the registry (on the first launch after install, the first list),
+   * so they work offline before they are ever opened.
+   */
+  preloader?: BundlePreloader;
+  /**
+   * Which mini-apps the `preloader` fetches: those whose registry entry sets
+   * `preload: true` (the default), all (`true`), none (`false`), or a function.
+   */
+  preload?: PreloadChoice;
   /** How mini-app bundles are loaded. Defaults to Lynx lazy bundles by URL. */
   loader?: BundleLoader;
   /** Extra behaviour wrapped around every host, such as `traceHostCalls`. */
@@ -206,6 +221,8 @@ export function SuperAppProvider({
   maxRetryInterval = 120000,
   policy,
   backButton,
+  preloader,
+  preload,
   loader,
   decorators,
   toastDuration = 2500,
@@ -294,9 +311,14 @@ export function SuperAppProvider({
 
   useEffect(() => {
     const unsubscribe = registrySync.subscribe(setList);
+    const preloading = preloader ? new Preloading(preloader, preload) : undefined;
+    const stopPreloading = preloading
+      ? registrySync.subscribe((state) => preloading.update(state))
+      : undefined;
     registrySync.start();
     return () => {
       unsubscribe();
+      stopPreloading?.();
       registrySync.stop();
     };
   }, [registrySync]);

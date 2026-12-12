@@ -54,6 +54,31 @@ export interface BackButton {
   exit(): void;
 }
 
+/**
+ * Fetches mini-app bundles ahead of time and keeps them on the device, so a
+ * mini-app works offline before it has ever been opened. Implemented by the
+ * host app (`NativeBundlePreloader`); its bundle fetcher applies the same
+ * digest checks as when a bundle is opened.
+ */
+export interface BundlePreloader {
+  /**
+   * Starts fetching `url` in the background and returns at once. Fails only
+   * if the host app refuses the request; download errors stay native.
+   * Fetching a URL that is already kept should do nothing.
+   */
+  preload(url: string): Promise<void> | void;
+}
+
+/**
+ * Encrypts and decrypts bytes with a key the cipher keeps to itself, such as
+ * one in the Android Keystore (`NativeCipher`). Used by `EncryptedSnapshots`
+ * for the database file. `decrypt` must fail on bytes that were changed.
+ */
+export interface DataCipher {
+  encrypt(plain: Uint8Array): Promise<Uint8Array> | Uint8Array;
+  decrypt(sealed: Uint8Array): Promise<Uint8Array> | Uint8Array;
+}
+
 /** Knows who is signed in. */
 export interface IdentityProvider {
   current(): HostUser | null;

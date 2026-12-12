@@ -1,6 +1,6 @@
 {
   "name": "lynx-superapp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "description": "Micro-frontends for Lynx: a shell that loads independently deployed mini-apps, embedded or as routes.",
   "keywords": [

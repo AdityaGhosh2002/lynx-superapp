@@ -66,6 +66,13 @@ export interface MiniAppManifest {
    * running or keeping it. Required by `SignedRegistryClient`.
    */
   integrity?: string;
+  /**
+   * Fetch this mini-app's bundle as soon as the shell has the list, before
+   * anyone opens it, so it also works offline. On the first launch after
+   * install that is the first list fetched. Needs a `preloader` on the
+   * provider; the shell may also choose with its `preload` prop.
+   */
+  preload?: boolean;
 }
 
 /** The registry's response body. */

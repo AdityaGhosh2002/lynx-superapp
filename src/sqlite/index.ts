@@ -8,4 +8,6 @@
 export { SqliteEngine } from './SqliteEngine.js';
 export type { SnapshotStore, SqliteEngineOptions } from './SqliteEngine.js';
 export { StorageSnapshots } from './StorageSnapshots.js';
+export { EncryptedSnapshots } from './EncryptedSnapshots.js';
+export type { EncryptedSnapshotsOptions } from './EncryptedSnapshots.js';
 export { base64ToBytes, bytesToBase64 } from './base64.js';

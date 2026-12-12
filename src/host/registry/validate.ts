@@ -218,6 +218,12 @@ export function validateManifest(
   } else if (policy.requireIntegrity) {
     fail(index, 'integrity', 'no');
   }
+  if (raw.preload !== undefined) {
+    if (typeof raw.preload !== 'boolean') {
+      fail(index, 'preload (expected true or false)', 'an invalid');
+    }
+    manifest.preload = raw.preload;
+  }
   if (raw.tags !== undefined) {
     if (!Array.isArray(raw.tags) || raw.tags.length > REGISTRY_LIMITS.tags) {
       fail(index, 'tags', 'invalid');

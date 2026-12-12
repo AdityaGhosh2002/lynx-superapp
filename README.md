@@ -178,6 +178,8 @@ Everything the shell can replace is a prop of `SuperAppProvider`, each with a de
 | `maxRetryInterval` | milliseconds | 120000: the longest wait between retries. A reconnect always retries at once. |
 | `policy` | `BundleUrlPolicy` | none: `{ requireHttps, allowedOrigins, requireIntegrity }` for where bundles may come from. Every list is checked; one that breaks it is refused whole. |
 | `backButton` | `BackButton` | none. `NativeBackButton` is provided: Back closes the top mini-app page before the app. |
+| `preloader` | `BundlePreloader` | none. `NativeBundlePreloader` is provided: fetches chosen bundles ahead of time so they open offline (see [Preloading](#preloading-mini-apps)). |
+| `preload` | `boolean` or `(app) => boolean` | registry entries with `preload: true`. `true` preloads every mini-app, `false` none. |
 | `decorators` | `HostDecoratorFactory[]` | none. `traceHostCalls(tracer)` is provided. |
 | `user`, `toastDuration`, `renderLoading`, `renderError` | | |
 
@@ -332,6 +334,28 @@ new SqliteEngine({
 - If loading the snapshot fails, the engine refuses to start instead of starting empty and later overwriting good data.
 - `bytesToBase64` / `base64ToBytes` are exported for snapshot stores that send the file as JSON.
 
+#### Encrypting the database
+
+`EncryptedSnapshots` is a decorator around any `SnapshotStore`. It encrypts the file before it is saved and decrypts it on load, with a `DataCipher` (`encrypt(bytes)`, `decrypt(bytes)`). `NativeCipher` hands that work to the host app's `SuperAppCrypto` module, so the key never reaches JavaScript:
+
+```ts
+import { NativeCipher, NativeStorage } from 'lynx-superapp/host';
+import { EncryptedSnapshots, SqliteEngine, StorageSnapshots } from 'lynx-superapp/sqlite';
+
+new SqliteEngine({
+  snapshots: new EncryptedSnapshots(
+    new StorageSnapshots(new NativeStorage()),
+    new NativeCipher({ keyAlias: 'superapp-database' }),
+  ),
+});
+```
+
+- The host app creates the key the first time something is encrypted and reuses it after. The [demo](https://github.com/AdityaGhosh2002/superapp-demo) keeps an AES-256-GCM key in the Android Keystore.
+- A database saved unencrypted before is encrypted the first time it loads. Pass `{ plain: 'refuse' }` to fail instead.
+- If the file cannot be decrypted (the key is gone, or the bytes were changed), loading fails and the engine does not start, the same as any unreadable snapshot. It never starts empty over the old file.
+- Without the `SuperAppCrypto` module, `NativeCipher` fails every call. Encryption you asked for is never silently skipped.
+- Only the database is encrypted. Mini-app storage (`NativeStorage`) and the saved mini-app list are not.
+
 It adds about 1.4 MB of JavaScript to the shell, so import it only where the engine is created, inside a `'background only'` function.
 
 ## Running a web page as a mini-app
@@ -361,7 +385,8 @@ The recording above is the [demo app](https://github.com/AdityaGhosh2002/superap
 ```mermaid
 flowchart LR
   subgraph JS["Shell (lynx-superapp)"]
-    Sync["RegistrySync<br/>online? retry every 15 s"]
+    Sync["RegistrySync<br/>online? retry with back-off"]
+    Pre["Preloading"]
     Cached["CachedRegistryClient"]
     Store["NativeStorage"]
     Net["NativeNetworkStatus"]
@@ -371,6 +396,7 @@ flowchart LR
     SM["SuperAppStorage module<br/>files on the device"]
     NM["SuperAppNetwork module<br/>+ superapp:network event"]
     Fetch["Bundle fetcher<br/>network first, kept copy offline"]
+    BM["SuperAppBundles module<br/>preload"]
   end
   Registry["Registry"]
 
@@ -381,13 +407,14 @@ flowchart LR
   Net -- "connection back" --> Sync
   Sync -- "generation + 1" --> View
   View -- "lazy bundle" --> Fetch
+  Sync -- "fresh list" --> Pre --> BM --> Fetch
 ```
 
 What happens:
 
 1. **Starting offline.** `CachedRegistryClient` saves every mini-app list it fetches. When the registry cannot be reached it answers with the saved list, and `useSuperApp()` reports `online: false`, `registryFrom: 'cache'` and `registryFetchedAt`.
-2. **Running offline.** Mini-apps opened before load from the copy of their bundle the app kept. Data stays usable when storage and the SQL database are on the device (`NativeStorage`, `StorageSnapshots`). A mini-app never opened on this device fails to load, and the shell can say so.
-3. **Coming back.** `RegistrySync` retries every `retryInterval`, and at once when `NativeNetworkStatus` reports a connection. On success, `online` turns true, the list is replaced, and `generation` goes up by one: every `MiniAppView` that failed while offline retries by itself.
+2. **Running offline.** Mini-apps opened or preloaded before load from the copy of their bundle the app kept. Data stays usable when storage and the SQL database are on the device (`NativeStorage`, `StorageSnapshots`). A mini-app neither opened nor preloaded on this device fails to load, and the shell can say so.
+3. **Coming back.** `RegistrySync` retries after `retryInterval`, backing off to `maxRetryInterval`, and at once when `NativeNetworkStatus` reports a connection. On success, `online` turns true, the list is replaced, and `generation` goes up by one: every `MiniAppView` that failed while offline retries by itself.
 4. **Updating.** Bundles are loaded from their URL plus `?v=<version>` (`bundleUrl`), so a mini-app whose version changed in the registry is fetched fresh, and the old one is replaced. Bump the version in the registry when you deploy a mini-app.
 
 The shell is offline in either of two cases: the device reports no connection, or the registry cannot be reached (the server is down) whatever the device says.
@@ -428,6 +455,28 @@ const { online, registryFetchedAt } = useSuperApp();
 
 `NativeStorage` and `NativeNetworkStatus` look for their native module on first use, not when created, because Lynx also renders the shell on its main thread, where native modules do not exist. Without the modules (for example in Lynx Explorer), `NativeStorage` uses its `fallback` (default: memory) and `NativeNetworkStatus` always reports online.
 
+### Preloading mini-apps
+
+A mini-app normally works offline only after it has been opened once. Preloading fetches chosen bundles as soon as the shell gets a list from the registry. On the first launch after install, that is the first list, so those mini-apps work offline before anyone opens them.
+
+```ts
+// In the registry: per mini-app
+{ id: 'snake', version: '1.0.0', preload: true, /* ... */ }
+```
+
+```tsx
+<SuperAppProvider
+  preloader={new NativeBundlePreloader()}
+  // optional; defaults to the registry's preload flags
+  preload={(app) => app.tags?.includes('game') ?? false}
+>
+```
+
+- Only lists that came from the network trigger preloading, never a saved copy. Each bundle URL is asked for once per session. The URL carries the version and digest, so a mini-app updated in the registry is preloaded again.
+- After the shell comes back online, everything chosen is asked for again in case downloads failed. The host app skips bundles it already keeps.
+- The host app downloads in the background and applies the same checks as when a bundle is opened, including the digest. Without the `SuperAppBundles` module (Lynx Explorer), `NativeBundlePreloader` does nothing.
+- Code cannot run when Android installs an app, so "at install" means the first launch with a connection. A first launch with no connection preloads nothing until the registry answers.
+
 ### What the host app implements
 
 The framework cannot keep files or watch the network from JavaScript, so the native app provides three things. The [demo's Android app](https://github.com/AdityaGhosh2002/superapp-demo/tree/main/android) is a complete example.
@@ -440,6 +489,8 @@ The framework cannot keep files or watch the network from JavaScript, so the nat
 | Bundle fetcher | | fetch over the network first; keep every bundle fetched; when the network fails, answer with the kept copy. Optional but recommended: honour `sha256=<hex>` in the URL (see [Security model](#security-model)). |
 | Optional | `SuperAppNavigation` + `superapp:back` | `setBackHandled(boolean)`, `exit()`; while handled, send `superapp:back` instead of closing. For `NativeBackButton`. |
 | Optional | `SuperAppIntegrity` | `verify(payload, signatureBase64, keyId): boolean` with public keys built into the app. For `NativeSignatureVerifier`. |
+| Optional | `SuperAppBundles` | `preload(url): string \| null`: queue a background fetch and keep the bundle (skip it if a matching copy is kept); return an error message or null. For `NativeBundlePreloader`. |
+| Optional | `SuperAppCrypto` | `encrypt(keyAlias, base64)` and `decrypt(keyAlias, base64)` returning `{ value: base64 } \| { error: string }`. The key is created on first use and kept by the app. For `NativeCipher`. |
 
 Storage errors must be reported, not answered as "missing" or "saved": the framework relies on that to never replace a database it could not read with an empty one. Host apps whose `setItem` returns nothing keep working; they just cannot report failed writes.
 
@@ -497,13 +548,13 @@ What this does not cover:
 
 | Pattern | Where | Why |
 |---|---|---|
-| Decorator | `PermissionGuard`, `TracingHost`, `NamespacedStorage`, base `HostDecorator`, `CachedRegistryClient` | Add permissions, tracing, key prefixes and an offline copy without conditions inside the host |
+| Decorator | `PermissionGuard`, `TracingHost`, `NamespacedStorage`, base `HostDecorator`, `CachedRegistryClient`, `EncryptedSnapshots` | Add permissions, tracing, key prefixes, an offline copy and encryption without conditions inside the host |
 | Factory | `HostFactory` | One place assembles each caller's host stack |
 | Facade | `BaseHost` | One `HostApi` over many services |
 | Observer | `EventBus`, `StateStore`, `SqlDatabase.subscribe`, `RegistrySync` | Mini-apps react to each other without references |
-| Strategy | `RegistryClient`, `BundleLoader`, `StorageAdapter`, `SqlEngine`, `SnapshotStore`, `NetworkStatus`, `BackButton`, `SignatureVerifier` | The shell swaps how things are done |
+| Strategy | `RegistryClient`, `BundleLoader`, `StorageAdapter`, `SqlEngine`, `SnapshotStore`, `NetworkStatus`, `BackButton`, `SignatureVerifier`, `BundlePreloader`, `DataCipher`, `PreloadChoice` | The shell swaps how things are done |
 | Template method | `HttpRegistryClient.parse`, overridden by `SignedRegistryClient` | Signed lists reuse the timeout, size limit and validation |
-| Adapter | `bridgeStore` | Any store library fits the host's state and events |
+| Adapter | `bridgeStore`, the `Native*` classes | Any store library fits the host's state and events; native modules fit the framework's interfaces |
 
 SOLID, briefly: `HostApi` is composed of small interfaces (`HostEvents`, `HostSql`, ...), and hooks take `Pick<HostApi, 'sql'>`-style arguments, so code depends only on what it uses. `SuperAppProvider` is the composition root, the one place concrete classes are chosen; everything else depends on the interfaces in `src/host/core/services.ts`. New behaviour arrives as a new decorator or strategy rather than as an edit to an existing class.
 
@@ -524,20 +575,20 @@ The demo and examples repositories depend on the published package. To try a loc
 npm install ../lynx-superapp --install-links
 ```
 
-`--install-links` makes npm copy the package instead of linking it, so the app resolves `@lynx-js/react` from its own `node_modules`. Run it again after each change, and `npm install lynx-superapp@^0.3.0` to return to the published version.
+`--install-links` makes npm copy the package instead of linking it, so the app resolves `@lynx-js/react` from its own `node_modules`. Run it again after each change, and `npm install lynx-superapp@^0.4.0` to return to the published version.
 
 ## Tests
 
 ```sh
 npm install
-npm test        # 100 tests, Node's built-in runner
+npm test        # 113 tests, Node's built-in runner
 ```
 
-They cover the host stack and permissions, `SqlDatabase`, `SqliteEngine` (including opening a saved snapshot with Node's own `node:sqlite`), the store bridge with Redux- and Zustand-shaped stores, the web view scripts, offline behaviour, and signed registries with a real P-256 key. [test/hardening.test.js](test/hardening.test.js) holds one regression per defect found in the December 2026 review. The tests import the TypeScript source directly and need Node 24 or newer.
+They cover the host stack and permissions, `SqlDatabase`, `SqliteEngine` (including opening a saved snapshot with Node's own `node:sqlite`), the store bridge with Redux- and Zustand-shaped stores, the web view scripts, offline behaviour, signed registries with a real P-256 key, preloading, and database encryption, including a round trip through the real SQLite engine. [test/hardening.test.js](test/hardening.test.js) holds one regression per defect found in the December 2026 review. The tests import the TypeScript source directly and need Node 24 or newer.
 
 ## Changes
 
-See [CHANGELOG.md](CHANGELOG.md), including how to move from 0.2 to 0.3.
+See [CHANGELOG.md](CHANGELOG.md), including how to move from 0.2 to 0.3. 0.4 adds features only.
 
 ## Licence
 
@@ -549,7 +600,7 @@ Apache-2.0. See [LICENSE](LICENSE). The SQLite engine uses [sql.js](https://gith
 - Shared SQL has no per-table permissions: a mini-app with `sql` can read and write every table.
 - `SqliteEngine` keeps the whole database in memory and saves the whole file, which suits small databases (a few MB). sql.js's asm.js build is deprecated upstream in favour of WebAssembly, which Lynx's runtime does not offer; the version is pinned for that reason.
 - Shared state lives in memory and is lost when the shell closes. Use storage or SQL for anything that must last.
-- Offline support covers mini-apps already opened on the device. There is no prefetching of mini-apps never opened, and nothing syncs device data back to a server: with `NativeStorage` the data lives on that one phone.
+- Offline support covers mini-apps opened or preloaded on the device. Nothing syncs device data back to a server: with `NativeStorage` the data lives on that one phone.
 - `SqliteEngine` saves the whole database as one snapshot; it is not safe for several processes writing the same database.
 - No telemetry is built in. `traceHostCalls` and `RegistryState.errorCode` are the hooks to build it on.
 - iOS and HarmonyOS shells have not been built or tested. See the [demo](https://github.com/AdityaGhosh2002/superapp-demo#what-has-been-verified) for what has been verified on Android.

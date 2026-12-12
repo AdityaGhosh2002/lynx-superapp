@@ -20,7 +20,9 @@ export type { MiniAppViewProps } from './MiniAppView.js';
 // Extension points: abstractions a shell can implement, and the defaults
 export type {
   BackButton,
+  BundlePreloader,
   Caller,
+  DataCipher,
   HostDecoratorFactory,
   NetworkStatus,
   SqlEngine,
@@ -64,17 +66,22 @@ export type { RegistryState, RegistrySyncOptions } from './core/RegistrySync.js'
 export { EventBus } from './core/EventBus.js';
 export { StateStore } from './core/StateStore.js';
 export type { ListenerErrorReporter } from './core/Listeners.js';
+export { Preloading } from './core/Preloading.js';
+export type { PreloadChoice, PreloadErrorReporter } from './core/Preloading.js';
 export { LazyBundleLoader, bundleUrl } from './loader/BundleLoader.js';
 
 // Working offline: adapters for native modules the host app may provide
 export {
   NativeBackButton,
+  NativeBundlePreloader,
+  NativeCipher,
   NativeNetworkStatus,
   NativeSignatureVerifier,
   NativeStorage,
 } from './native.js';
 export type {
   NativeBackButtonOptions,
+  NativeCipherOptions,
   NativeNetworkStatusOptions,
   NativeStorageOptions,
 } from './native.js';

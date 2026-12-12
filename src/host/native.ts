@@ -18,6 +18,11 @@
  *   module SuperAppIntegrity   verify(payload, signatureBase64, keyId): boolean
  *                              with public keys built into the app
  *   bundle URLs with sha256=<hex>   the fetcher refuses bytes with another digest
+ *   module SuperAppBundles     preload(url): string | null   error message, or null once queued
+ *                              fetches and keeps the bundle in the background, unless kept
+ *   module SuperAppCrypto      encrypt(keyAlias, base64): { value: base64 } | { error: string }
+ *                              decrypt(keyAlias, base64): { value: base64 } | { error: string }
+ *                              with a key the host app creates on first use and keeps
  *
  * Storage failures must be reported, never answered as "missing" or
  * "saved": the framework relies on that to avoid replacing data it could
@@ -29,9 +34,12 @@
  */
 import type {
   BackButton,
+  BundlePreloader,
+  DataCipher,
   NetworkStatus,
   StorageAdapter,
 } from './core/services.js';
+import { base64ToBytes, bytesToBase64 } from '../sqlite/base64.js';
 import type { SignatureVerifier } from './registry/SignedRegistryClient.js';
 import { MemoryStorage } from './core/storage.js';
 
@@ -310,5 +318,95 @@ export class NativeBackButton implements BackButton {
 
   exit(): void {
     nativeModule(this.moduleName)?.exit?.();
+  }
+}
+
+/**
+ * Preloads mini-app bundles through the host app's `SuperAppBundles` module,
+ * which fetches and keeps them like bundles that were opened, digest checks
+ * included. Without the module (Lynx Explorer) it does nothing: mini-apps
+ * then work offline only once opened.
+ */
+export class NativeBundlePreloader implements BundlePreloader {
+  static available(moduleName = 'SuperAppBundles'): boolean {
+    return hasMethods(nativeModule(moduleName), ['preload']);
+  }
+
+  private readonly moduleName: string;
+
+  constructor(options: { moduleName?: string } = {}) {
+    this.moduleName = options.moduleName ?? 'SuperAppBundles';
+  }
+
+  preload(url: string): void {
+    const module = nativeModule(this.moduleName);
+    if (!module || typeof module.preload !== 'function') {
+      return;
+    }
+    const result = module.preload(url);
+    if (typeof result === 'string' && result.length > 0) {
+      throw new Error(`The host app would not preload ${url}: ${result}`);
+    }
+  }
+}
+
+export interface NativeCipherOptions {
+  /**
+   * Names the key in the host app. The host app creates it on first use and
+   * reuses it after. Defaults to `superapp-database`.
+   */
+  keyAlias?: string;
+  /** Defaults to `SuperAppCrypto`. */
+  moduleName?: string;
+}
+
+/**
+ * Encrypts with a key that stays in the host app, such as an AES key in the
+ * Android Keystore (the `SuperAppCrypto` module). JavaScript only ever sees
+ * the encrypted bytes and the plain ones, never the key.
+ *
+ * Without the module every call fails: a shell that asks for encryption
+ * never quietly stores plain data instead.
+ */
+export class NativeCipher implements DataCipher {
+  static available(moduleName = 'SuperAppCrypto'): boolean {
+    return hasMethods(nativeModule(moduleName), ['encrypt', 'decrypt']);
+  }
+
+  private readonly keyAlias: string;
+  private readonly moduleName: string;
+
+  constructor(options: NativeCipherOptions = {}) {
+    this.keyAlias = options.keyAlias ?? 'superapp-database';
+    this.moduleName = options.moduleName ?? 'SuperAppCrypto';
+  }
+
+  encrypt(plain: Uint8Array): Uint8Array {
+    return base64ToBytes(this.call('encrypt', bytesToBase64(plain)));
+  }
+
+  decrypt(sealed: Uint8Array): Uint8Array {
+    return base64ToBytes(this.call('decrypt', bytesToBase64(sealed)));
+  }
+
+  private call(method: 'encrypt' | 'decrypt', input: string): string {
+    const module = nativeModule(this.moduleName);
+    const run = module?.[method];
+    if (typeof run !== 'function') {
+      throw new Error(
+        `The host app has no ${this.moduleName} module, so data cannot be ${method}ed.`,
+      );
+    }
+    const result = run(this.keyAlias, input) as
+      | { value?: unknown; error?: unknown }
+      | null
+      | undefined;
+    if (result && typeof result.error === 'string') {
+      throw new Error(`Could not ${method}: ${result.error}`);
+    }
+    if (typeof result?.value !== 'string') {
+      throw new Error(`Could not ${method}: the host app gave no result.`);
+    }
+    return result.value;
   }
 }

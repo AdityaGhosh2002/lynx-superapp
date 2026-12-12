@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+New features. Nothing to change when upgrading.
+
+### Preloading
+
+- Manifests may set `preload: true`. With a `preloader` on `SuperAppProvider`, those mini-apps' bundles are fetched as soon as a list arrives from the registry (on the first launch after install, the first list), so they work offline before they are ever opened. The `preload` prop chooses differently: `true`, `false` or a function.
+- `BundlePreloader` interface, `Preloading` (the policy, usable on its own), and `NativeBundlePreloader` for a host app's `SuperAppBundles.preload(url)` module.
+
+### Database encryption
+
+- `EncryptedSnapshots` (in `lynx-superapp/sqlite`) encrypts the SQLite file around any `SnapshotStore`. An unencrypted database saved earlier is encrypted on first load, or refused with `{ plain: 'refuse' }`. A file that cannot be decrypted stops the engine from starting instead of being replaced.
+- `DataCipher` interface, and `NativeCipher` for a host app's `SuperAppCrypto` module, whose key never reaches JavaScript.
+
 ## 0.3.0
 
 Safe and predictable under failure. Most changes come from an external review in December 2026; [test/hardening.test.js](test/hardening.test.js) has a regression test for each defect it found.
