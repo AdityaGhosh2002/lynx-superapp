@@ -17,6 +17,7 @@ import type { RegistryState } from './core/RegistrySync.js';
 import { SqlDatabase } from './core/SqlDatabase.js';
 import { StateStore } from './core/StateStore.js';
 import type {
+  BackButton,
   HostDecoratorFactory,
   NetworkStatus,
   SqlEngine,
@@ -27,6 +28,10 @@ import { LazyBundleLoader } from './loader/BundleLoader.js';
 import type { BundleLoader } from './loader/BundleLoader.js';
 import { HttpRegistryClient } from './registry/RegistryClient.js';
 import type { RegistryClient } from './registry/RegistryClient.js';
+import type {
+  BundleUrlPolicy,
+  RegistryErrorCode,
+} from './registry/validate.js';
 
 /** Set by `defineShellConfig` at build time. Absent if the shell is built another way. */
 declare const __SUPERAPP_REGISTRY_URL__: string | undefined;
@@ -54,8 +59,14 @@ export interface SuperApp {
   /** Where the mini-app list was requested from. */
   registryUrl: string;
   status: 'loading' | 'error' | 'ready';
-  /** Why the registry could not be loaded, when `status` is `error`. */
+  /**
+   * Why the registry could not be loaded, when `status` is `error`. Raw
+   * text for logs: it may name internal hosts, so show users a message
+   * chosen from `errorCode` instead.
+   */
   error?: string;
+  /** The kind of the last registry failure, while offline or in error. */
+  errorCode?: RegistryErrorCode;
   /** Every mini-app in the registry. Empty until `status` is `ready`. */
   miniapps: MiniAppManifest[];
   /** Mini-apps that can be embedded as widgets. */
@@ -127,8 +138,22 @@ export interface SuperAppProviderProps extends MiniAppUi {
    * it the shell only learns it is offline when the registry cannot be reached.
    */
   network?: NetworkStatus;
-  /** How often to retry the registry while offline, in milliseconds. Defaults to 15000. */
+  /** How long to wait before the first registry retry while offline, in milliseconds. Defaults to 15000. */
   retryInterval?: number;
+  /** Later retries back off up to this, in milliseconds. Defaults to 120000. */
+  maxRetryInterval?: number;
+  /**
+   * Where mini-app bundles may come from. Every registry list is checked
+   * against it, and a list that breaks it is refused whole. Release shells
+   * should require HTTPS and name their origins.
+   */
+  policy?: BundleUrlPolicy;
+  /**
+   * The platform's Back button, such as `NativeBackButton`. With it, Back
+   * closes the top mini-app page first and closes the app only when the
+   * shell is on its own screen.
+   */
+  backButton?: BackButton;
   /** How mini-app bundles are loaded. Defaults to Lynx lazy bundles by URL. */
   loader?: BundleLoader;
   /** Extra behaviour wrapped around every host, such as `traceHostCalls`. */
@@ -151,7 +176,10 @@ export function buildRegistryUrl(): string | undefined {
     : undefined;
 }
 
-function resolveRegistry(registry: string | RegistryClient | undefined) {
+function resolveRegistry(
+  registry: string | RegistryClient | undefined,
+  policy: BundleUrlPolicy | undefined,
+) {
   if (registry && typeof registry !== 'string') {
     return registry;
   }
@@ -161,7 +189,7 @@ function resolveRegistry(registry: string | RegistryClient | undefined) {
       'SuperAppProvider needs a registry: pass the prop or build the shell with defineShellConfig.',
     );
   }
-  return new HttpRegistryClient(url);
+  return new HttpRegistryClient(url, { policy });
 }
 
 let navigationCount = 0;
@@ -175,6 +203,9 @@ export function SuperAppProvider({
   sql,
   network,
   retryInterval = 15000,
+  maxRetryInterval = 120000,
+  policy,
+  backButton,
   loader,
   decorators,
   toastDuration = 2500,
@@ -196,10 +227,15 @@ export function SuperAppProvider({
   // Composition root: the one place that picks concrete implementations.
   const { registryClient, registrySync, bundleLoader, hosts } = useMemo(
     () => {
-      const registryClient = resolveRegistry(registry);
+      const registryClient = resolveRegistry(registry, policy);
       return {
       registryClient,
-      registrySync: new RegistrySync(registryClient, { network, retryInterval }),
+      registrySync: new RegistrySync(registryClient, {
+        network,
+        retryInterval,
+        maxRetryInterval,
+        policy,
+      }),
       bundleLoader: loader ?? new LazyBundleLoader(),
       hosts: new HostFactory(
         {
@@ -239,6 +275,22 @@ export function SuperAppProvider({
 
   const [list, setList] = useState<RegistryState>(() => registrySync.current);
   miniappsRef.current = list.miniapps;
+  const stackRef = useRef(stack);
+  stackRef.current = stack;
+
+  // Back closes the top page; with no page open it is the platform's to handle.
+  useEffect(() => {
+    if (!backButton) {
+      return undefined;
+    }
+    return backButton.subscribe(() => {
+      if (stackRef.current.length > 0) {
+        setStack((entries) => entries.slice(0, -1));
+      } else {
+        backButton.exit();
+      }
+    });
+  }, [backButton]);
 
   useEffect(() => {
     const unsubscribe = registrySync.subscribe(setList);
@@ -270,6 +322,7 @@ export function SuperAppProvider({
       registryUrl: registryClient.source,
       status: list.status,
       error: list.error,
+      errorCode: list.errorCode,
       miniapps,
       widgets: miniapps.filter((app) => app.modes.includes('embedded')),
       pages,

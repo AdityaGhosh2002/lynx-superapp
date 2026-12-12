@@ -1,4 +1,5 @@
 import type {
+  CatalogEntry,
   HostApi,
   HostCatalog,
   HostEvents,
@@ -6,10 +7,31 @@ import type {
   HostState,
   HostStorage,
   HostUser,
+  MiniAppManifest,
   Permission,
 } from '../../index.js';
 import type { HostServices } from './services.js';
 import { NamespacedStorage } from './storage.js';
+
+/** A frozen copy of a manifest without its URL, nested arrays and objects included. */
+function catalogEntry(app: MiniAppManifest): CatalogEntry {
+  const entry: CatalogEntry = {
+    id: app.id,
+    name: app.name,
+    description: app.description,
+    version: app.version,
+    color: app.color,
+    modes: Object.freeze([...app.modes]) as CatalogEntry['modes'],
+    permissions: Object.freeze([...app.permissions]) as CatalogEntry['permissions'],
+  };
+  if (app.tags) {
+    entry.tags = Object.freeze([...app.tags]) as string[];
+  }
+  if (app.meta) {
+    entry.meta = Object.freeze({ ...app.meta });
+  }
+  return Object.freeze(entry);
+}
 
 /**
  * Facade: one object in front of the shell's services, on behalf of one
@@ -37,7 +59,8 @@ export class BaseHost implements HostApi {
     this.storage = new NamespacedStorage(services.storage, callerId);
     this.catalog = {
       // Bundle URLs stay with the shell: mini-apps get to know each other, not load each other.
-      list: () => services.catalog.list().map(({ url: _url, ...entry }) => entry),
+      // Fresh frozen copies: nothing a mini-app does to them reaches a manifest.
+      list: () => services.catalog.list().map(catalogEntry),
     };
   }
 

@@ -87,7 +87,7 @@ test('a batch applies completely or not at all', async () => {
 test('a mistake in the SQL is reported and does no harm', async () => {
   const database = new SqlDatabase(new SqliteEngine());
 
-  await assert.rejects(database.query('SELEC 1'), /syntax error/);
+  await assert.rejects(database.run('SELEC 1'), /syntax error/);
   await assert.rejects(database.query('SELECT * FROM missing'), /no such table/);
   assert.deepEqual(await database.query('SELECT 1 AS one'), [{ one: 1 }]);
 });

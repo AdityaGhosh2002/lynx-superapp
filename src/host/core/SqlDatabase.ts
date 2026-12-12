@@ -1,10 +1,8 @@
 import type { HostSql, SqlRow, SqlStatement, SqlValue } from '../../index.js';
 import { Listeners } from './Listeners.js';
+import type { ListenerErrorReporter } from './Listeners.js';
 import type { SqlEngine } from './services.js';
-
-/** Transactions belong to `batch`: one left open would hold up every other mini-app. */
-const TRANSACTION_CONTROL =
-  /^\s*(BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b/i;
+import { controlsTransaction, isReadOnly } from './sqlText.js';
 
 const CHANGE = 'change';
 
@@ -13,22 +11,39 @@ const CHANGE = 'change';
  *
  * It adds what every engine would otherwise repeat: calls run one at a time
  * in the order they were made, and subscribers hear about every write.
+ *
+ * - `query` only reads. SQL that may write is refused there, so a write can
+ *   never skip the change notification or the engine's save.
+ * - Transactions belong to `batch`: one opened by hand would hold up every
+ *   other mini-app, so BEGIN, COMMIT and the like are refused everywhere,
+ *   however they are written (comments, case, several statements).
  */
 export class SqlDatabase implements HostSql {
   private readonly source: SqlEngine | (() => SqlEngine) | undefined;
   private engine: SqlEngine | undefined;
-  private readonly listeners = new Listeners<() => void>();
+  private readonly listeners: Listeners<() => void>;
   private queue: Promise<unknown> = Promise.resolve();
 
   /** `source` may be a function, so a costly engine is created only when first used. */
-  constructor(source?: SqlEngine | (() => SqlEngine)) {
+  constructor(
+    source?: SqlEngine | (() => SqlEngine),
+    report?: ListenerErrorReporter,
+  ) {
     this.source = source;
+    this.listeners = new Listeners<() => void>(report);
   }
 
   query<Row = SqlRow>(
     sql: string,
     params?: readonly SqlValue[],
   ): Promise<Row[]> {
+    if (!controlsTransaction(sql) && !isReadOnly(sql)) {
+      return Promise.reject(
+        new Error(
+          'host.sql.query only reads (SELECT, VALUES, EXPLAIN, WITH ... SELECT). Use host.sql.run to write.',
+        ),
+      );
+    }
     return this.enqueue(
       sql,
       (engine) => engine.query({ sql, params }) as Promise<Row[]>,
@@ -65,7 +80,7 @@ export class SqlDatabase implements HostSql {
   ): Promise<T> {
     const texts = typeof sql === 'string' ? [sql] : sql;
     const result = this.queue.then(() => {
-      if (texts.some((text) => TRANSACTION_CONTROL.test(text))) {
+      if (texts.some(controlsTransaction)) {
         throw new Error(
           'Transactions cannot be opened or closed by hand on the shared database. Use host.sql.batch.',
         );
@@ -89,14 +104,8 @@ export class SqlDatabase implements HostSql {
     return this.engine;
   }
 
+  /** One subscriber failing must not hide the write from the others. */
   private changed(): void {
-    for (const listener of this.listeners.of(CHANGE)) {
-      try {
-        listener();
-      } catch (error) {
-        // One subscriber failing must not hide the write from the others.
-        console.error('[sql] a change listener threw:', error);
-      }
-    }
+    this.listeners.notify(CHANGE, 'sql changes');
   }
 }

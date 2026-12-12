@@ -39,6 +39,7 @@ Two repositories use it:
 - [The shared SQL database](#the-shared-sql-database)
 - [Running a web page as a mini-app](#running-a-web-page-as-a-mini-app)
 - [Working offline](#working-offline)
+- [Security model](#security-model)
 - [Design patterns](#design-patterns)
 - [Installing](#installing)
 - [Tests](#tests)
@@ -121,6 +122,8 @@ flowchart LR
 | `embed` | the `Embed` component (mount other mini-apps inside itself) |
 | `sql` | `host.sql` (the shared database) |
 
+Permissions keep mini-apps to their contracts and catch mistakes. They are not a sandbox: every mini-app runs in the shell's JavaScript runtime. What protects against code you do not trust is controlling which code runs at all; see [Security model](#security-model).
+
 ## Writing a shell
 
 ```ts
@@ -171,9 +174,16 @@ Everything the shell can replace is a prop of `SuperAppProvider`, each with a de
 | `sql` | `SqlEngine` or a function returning one | none: `host.sql` calls fail |
 | `loader` | `BundleLoader` | `LazyBundleLoader` |
 | `network` | `NetworkStatus` | none: offline is noticed only when the registry fails. `NativeNetworkStatus` is provided. |
-| `retryInterval` | milliseconds | 15000: how often to retry the registry while offline |
+| `retryInterval` | milliseconds | 15000: the first registry retry while offline; later ones back off exponentially with jitter |
+| `maxRetryInterval` | milliseconds | 120000: the longest wait between retries. A reconnect always retries at once. |
+| `policy` | `BundleUrlPolicy` | none: `{ requireHttps, allowedOrigins, requireIntegrity }` for where bundles may come from. Every list is checked; one that breaks it is refused whole. |
+| `backButton` | `BackButton` | none. `NativeBackButton` is provided: Back closes the top mini-app page before the app. |
 | `decorators` | `HostDecoratorFactory[]` | none. `traceHostCalls(tracer)` is provided. |
 | `user`, `toastDuration`, `renderLoading`, `renderError` | | |
+
+`user`, `toastDuration` and the two render functions may change while the shell runs. Every other prop is read once, when the provider mounts: to change one, remount the provider (give it a new `key`).
+
+`useSuperApp()` gives `status`, `error` and `errorCode`. Show users a message chosen from `errorCode` (`network`, `timeout`, `http`, `invalid`, `too-large`); `error` is raw text for logs and may name internal hosts.
 
 ## Writing a mini-app
 
@@ -263,7 +273,7 @@ await host.sql.batch([                       // one transaction: all or nothing
   { sql: 'INSERT INTO tasks (title) VALUES (?)', params: ['First'] },
 ]);
 const changed = await host.sql.run('UPDATE tasks SET done = 1 WHERE id = ?', [1]);
-const rows = await host.sql.query<{ title: string }>('SELECT title FROM tasks');
+const rows = await host.sql.query<{ title: string }>('SELECT title FROM tasks'); // reads only
 const stop = host.sql.subscribe(() => { /* someone wrote: query again */ });
 ```
 
@@ -297,7 +307,11 @@ sequenceDiagram
 
 Two layers:
 
-- **`SqlDatabase`** (always there) runs calls one at a time in order, notifies subscribers after writes, creates the engine the first time it is needed, and refuses `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and `RELEASE` outside `batch`, so one mini-app cannot leave a transaction open over another's calls.
+- **`SqlDatabase`** (always there) runs calls one at a time in order, notifies subscribers after writes, and creates the engine the first time it is needed. It reads SQL with a small scanner that skips comments, strings and quoted names, and uses it to:
+  - keep `query` read-only (`SELECT`, `VALUES`, `EXPLAIN`, `WITH ... SELECT`), so every write goes through `run` or `batch` and is never missed by subscribers or the engine's save;
+  - refuse `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and `RELEASE` outside `batch`, however they are written (`/* x */ BEGIN`, `select 1; begin`), so one mini-app cannot leave a transaction open over another's calls. `BEGIN ... END` inside `CREATE TRIGGER` is allowed.
+
+  A subscriber that throws is reported and skipped; the others still hear about the write. The same holds for event handlers and state listeners.
 - **`SqlEngine`** (the shell's choice) actually runs SQL. It is a three-method interface (`query`, `run`, `transaction`), so a shell can put a native SQLite module or a server behind it.
 
 ### `SqliteEngine`: SQLite inside the app
@@ -390,7 +404,9 @@ import {
 } from 'lynx-superapp/host';
 import { SqliteEngine, StorageSnapshots } from 'lynx-superapp/sqlite';
 
-const registry = new CachedRegistryClient(new HttpRegistryClient(url), new NativeStorage());
+const registry = new CachedRegistryClient(new HttpRegistryClient(url), new NativeStorage(), {
+  maxAge: 7 * 24 * 60 * 60 * 1000, // optional: never start from a list older than a week
+});
 
 function createDatabase() {
   'background only';
@@ -418,12 +434,64 @@ The framework cannot keep files or watch the network from JavaScript, so the nat
 
 | | Name | Contract |
 |---|---|---|
-| Native module | `SuperAppStorage` | `getItem(key): string \| null`, `setItem(key, value)`, `removeItem(key)`, synchronous, values kept on the device |
-| Native module | `SuperAppNetwork` | `isOnline(): boolean` |
+| Native module | `SuperAppStorage` | `readItem(key): { value: string \| null } \| { error: string }`, `setItem(key, value)` and `removeItem(key)` returning an error message or null. Synchronous, values kept on the device, writes atomic. `getItem(key): string \| null` is used when `readItem` is missing. |
+| Native module | `SuperAppNetwork` | `isOnline(): boolean`, ideally only for a validated connection |
 | Global event | `superapp:network` | sent with `{ online: boolean }` whenever the connection changes |
-| Bundle fetcher | | fetch over the network first; keep every bundle fetched; when the network fails, answer with the kept copy |
+| Bundle fetcher | | fetch over the network first; keep every bundle fetched; when the network fails, answer with the kept copy. Optional but recommended: honour `sha256=<hex>` in the URL (see [Security model](#security-model)). |
+| Optional | `SuperAppNavigation` + `superapp:back` | `setBackHandled(boolean)`, `exit()`; while handled, send `superapp:back` instead of closing. For `NativeBackButton`. |
+| Optional | `SuperAppIntegrity` | `verify(payload, signatureBase64, keyId): boolean` with public keys built into the app. For `NativeSignatureVerifier`. |
+
+Storage errors must be reported, not answered as "missing" or "saved": the framework relies on that to never replace a database it could not read with an empty one. Host apps whose `setItem` returns nothing keep working; they just cannot report failed writes.
 
 On Android, the modules are `LynxModule` subclasses with `@LynxMethod` methods, registered with `LynxEnv.inst().registerModule(name, Class, param)`; the event is sent with `LynxView.sendGlobalEvent`; and the fetcher is whatever the app passes to `LynxViewBuilder` for lazy bundles.
+
+## Security model
+
+Mini-apps share the shell's JavaScript runtime. A mini-app bundle can do anything JavaScript in that runtime can, whatever its permissions say, so **the security boundary is which bundles run**, not the host object.
+
+| Layer | Protects against | Where |
+|---|---|---|
+| Signed registry | A changed, replayed or expired mini-app list | `SignedRegistryClient` + a `SignatureVerifier` with keys in native code |
+| Bundle digests | A bundle changed on the server, the network or the device | `integrity` in each signed manifest, `sha256=` in the URL, checked by the host app's fetcher before running or keeping |
+| URL policy | Bundles from unexpected places, plain http | `policy` prop: `requireHttps`, `allowedOrigins`, `requireIntegrity` |
+| Registry validation | Malformed, oversized or ambiguous lists reaching rendering | every list, from any client or the offline copy, is validated and frozen; ids are `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, unique, not `shell` or `superapp` |
+| Permissions | Mistakes, contract drift | `PermissionGuard`; catalog entries and manifests are frozen copies, so permissions cannot be changed by mutating them |
+| Storage namespaces | One mini-app reading another's values | keys are `JSON.stringify([id, key])`, so no id and key can produce another pair's key |
+
+```mermaid
+sequenceDiagram
+  participant R as Registry (private key)
+  participant S as Shell: SignedRegistryClient
+  participant N as Host app (public keys, fetcher)
+  participant C as CDN
+
+  S->>R: GET /api/miniapps
+  R-->>S: { signed, signature, keyId }
+  S->>N: verify(signed, signature, keyId)
+  N-->>S: true
+  S->>S: check expiry and sequence, validate, freeze
+  S->>N: load bundle ...?v=1.2.0&sha256=ab12...
+  N->>C: GET bundle
+  C-->>N: bytes
+  N->>N: sha256(bytes) == ab12...? run and keep : refuse
+```
+
+Signing on the registry side, with the helpers in `lynx-superapp/registry`:
+
+```js
+import { bundleIntegrity, signRegistry } from 'lynx-superapp/registry';
+
+const miniapps = entries.map((app) => ({ ...app, integrity: bundleIntegrity(bundleBytes(app)) }));
+return signRegistry({ miniapps }, { privateKey, keyId: 'prod-1', ttl: 24 * 60 * 60 * 1000 });
+```
+
+The signature is ECDSA P-256 with SHA-256 (DER) over the exact `signed` text, which Java's `SHA256withECDSA` verifies; the demo's `SuperAppIntegrityModule` is a complete Android verifier. `sequence` must never go down: the client remembers the highest it has seen (in the `storage` you give it) and refuses older lists, so a withdrawn mini-app cannot come back through a replayed list. Rotate keys by shipping the new public key in the app under a new `keyId` before signing with it.
+
+What this does not cover:
+
+- A mini-app that is trusted enough to be signed but is buggy or malicious still runs with full runtime access. Review what you sign.
+- Data on the device is in the app's private storage, not encrypted by the framework. Encrypt sensitive values in the host app's storage module (for example with Android Keystore).
+- Offline, a list stays usable until `CachedRegistryClient`'s `maxAge`, if you set one; the signature's expiry is checked when the list is fetched, not again while offline.
 
 ## Design patterns
 
@@ -433,7 +501,8 @@ On Android, the modules are `LynxModule` subclasses with `@LynxMethod` methods, 
 | Factory | `HostFactory` | One place assembles each caller's host stack |
 | Facade | `BaseHost` | One `HostApi` over many services |
 | Observer | `EventBus`, `StateStore`, `SqlDatabase.subscribe`, `RegistrySync` | Mini-apps react to each other without references |
-| Strategy | `RegistryClient`, `BundleLoader`, `StorageAdapter`, `SqlEngine`, `SnapshotStore`, `NetworkStatus` | The shell swaps how things are done |
+| Strategy | `RegistryClient`, `BundleLoader`, `StorageAdapter`, `SqlEngine`, `SnapshotStore`, `NetworkStatus`, `BackButton`, `SignatureVerifier` | The shell swaps how things are done |
+| Template method | `HttpRegistryClient.parse`, overridden by `SignedRegistryClient` | Signed lists reuse the timeout, size limit and validation |
 | Adapter | `bridgeStore` | Any store library fits the host's state and events |
 
 SOLID, briefly: `HostApi` is composed of small interfaces (`HostEvents`, `HostSql`, ...), and hooks take `Pick<HostApi, 'sql'>`-style arguments, so code depends only on what it uses. `SuperAppProvider` is the composition root, the one place concrete classes are chosen; everything else depends on the interfaces in `src/host/core/services.ts`. New behaviour arrives as a new decorator or strategy rather than as an edit to an existing class.
@@ -455,16 +524,20 @@ The demo and examples repositories depend on the published package. To try a loc
 npm install ../lynx-superapp --install-links
 ```
 
-`--install-links` makes npm copy the package instead of linking it, so the app resolves `@lynx-js/react` from its own `node_modules`. Run it again after each change, and `npm install lynx-superapp@^0.1.0` to return to the published version.
+`--install-links` makes npm copy the package instead of linking it, so the app resolves `@lynx-js/react` from its own `node_modules`. Run it again after each change, and `npm install lynx-superapp@^0.3.0` to return to the published version.
 
 ## Tests
 
 ```sh
 npm install
-npm test        # 46 tests, Node's built-in runner
+npm test        # 100 tests, Node's built-in runner
 ```
 
-They cover the host stack and permissions, `SqlDatabase`, `SqliteEngine` (including opening a saved snapshot with Node's own `node:sqlite`), the store bridge with Redux- and Zustand-shaped stores, and the web view scripts. The tests import the TypeScript source directly, which needs a recent Node (run here on Node 25).
+They cover the host stack and permissions, `SqlDatabase`, `SqliteEngine` (including opening a saved snapshot with Node's own `node:sqlite`), the store bridge with Redux- and Zustand-shaped stores, the web view scripts, offline behaviour, and signed registries with a real P-256 key. [test/hardening.test.js](test/hardening.test.js) holds one regression per defect found in the December 2026 review. The tests import the TypeScript source directly and need Node 24 or newer.
+
+## Changes
+
+See [CHANGELOG.md](CHANGELOG.md), including how to move from 0.2 to 0.3.
 
 ## Licence
 
@@ -472,9 +545,11 @@ Apache-2.0. See [LICENSE](LICENSE). The SQLite engine uses [sql.js](https://gith
 
 ## Limits
 
-- Permissions are enforced in JavaScript, on the host object. Mini-apps run in the shell's runtime, so this guards against mistakes and keeps contracts honest; it is not a security sandbox against hostile code.
+- Permissions are enforced in JavaScript, on the host object. Mini-apps run in the shell's runtime, so this guards against mistakes and keeps contracts honest; it is not a security sandbox against hostile code. Control which code runs with signed registries and bundle digests ([Security model](#security-model)).
 - Shared SQL has no per-table permissions: a mini-app with `sql` can read and write every table.
 - `SqliteEngine` keeps the whole database in memory and saves the whole file, which suits small databases (a few MB). sql.js's asm.js build is deprecated upstream in favour of WebAssembly, which Lynx's runtime does not offer; the version is pinned for that reason.
 - Shared state lives in memory and is lost when the shell closes. Use storage or SQL for anything that must last.
 - Offline support covers mini-apps already opened on the device. There is no prefetching of mini-apps never opened, and nothing syncs device data back to a server: with `NativeStorage` the data lives on that one phone.
+- `SqliteEngine` saves the whole database as one snapshot; it is not safe for several processes writing the same database.
+- No telemetry is built in. `traceHostCalls` and `RegistryState.errorCode` are the hooks to build it on.
 - iOS and HarmonyOS shells have not been built or tested. See the [demo](https://github.com/AdityaGhosh2002/superapp-demo#what-has-been-verified) for what has been verified on Android.

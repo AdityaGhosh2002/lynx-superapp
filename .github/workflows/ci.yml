@@ -1,0 +1,49 @@
+# Checks every push to main and every pull request: tests, types, and that
+# the package npm would publish contains what it should.
+# Third-party actions are pinned to a commit, with the version in a comment.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - run: npm ci
+      - run: npm test
+      - name: Type-check
+        run: npx tsc -p tsconfig.json
+
+      - name: Check the package contents
+        run: |
+          npm pack --dry-run --json > pack.json
+          node -e '
+            const [{ files }] = require("./pack.json");
+            const names = new Set(files.map((f) => f.path));
+            const required = ["package.json", "README.md", "LICENSE", "CHANGELOG.md",
+              "src/index.ts", "src/host/index.ts", "registry/index.js", "config/index.js"];
+            const missing = required.filter((name) => !names.has(name));
+            const unexpected = [...names].filter((name) => /^(test|tools|\.github)\//.test(name));
+            if (missing.length || unexpected.length) {
+              console.error({ missing, unexpected });
+              process.exit(1);
+            }
+            console.log(files.length + " files, as expected");
+          '
+
+      # Reported, not blocking: most findings are in build tooling and need
+      # triage (see the README), not `npm audit fix --force`.
+      - name: Dependency audit
+        run: npm audit --omit=dev || true

@@ -43,6 +43,17 @@ export interface NetworkStatus {
   subscribe(listener: (online: boolean) => void): () => void;
 }
 
+/**
+ * The platform's Back button. The shell goes back through its own
+ * navigation first and calls `exit` only when there is nothing left.
+ */
+export interface BackButton {
+  /** Calls `listener` each time Back is pressed. Returns a function that unsubscribes. */
+  subscribe(listener: () => void): () => void;
+  /** Does what Back does when the shell has nothing to go back to: close the app. */
+  exit(): void;
+}
+
 /** Knows who is signed in. */
 export interface IdentityProvider {
   current(): HostUser | null;

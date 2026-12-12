@@ -80,13 +80,13 @@ test('calls reach the engine one at a time, in the order they were made', async 
 
   await Promise.all([
     database.run('first'),
-    database.query('second'),
+    database.query('SELECT second'),
     database.batch([{ sql: 'x' }]),
-    database.query('fourth'),
+    database.query('SELECT fourth'),
   ]);
 
   assert.equal(overlapped, false);
-  assert.deepEqual(order, ['first', 'second', 'batch', 'fourth']);
+  assert.deepEqual(order, ['first', 'SELECT second', 'batch', 'SELECT fourth']);
 });
 
 test('subscribers hear about writes, and not about reads or failed writes', async () => {

@@ -5,17 +5,34 @@
  *
  * The contract a host app implements (see the README, "Working offline"):
  *
- *   module SuperAppStorage   getItem(key): string | null
- *                            setItem(key, value): void
- *                            removeItem(key): void
+ *   module SuperAppStorage   readItem(key): { value: string | null } | { error: string }
+ *                            getItem(key): string | null    (used if readItem is missing)
+ *                            setItem(key, value): string | null   error message, or null when saved
+ *                            removeItem(key): string | null       error message, or null when removed
  *   module SuperAppNetwork   isOnline(): boolean
  *   global event superapp:network   payload { online: boolean }
+ *   module SuperAppNavigation  setBackHandled(handled: boolean): void
+ *                                 while true, Back sends superapp:back instead of closing
+ *                              exit(): void   do what Back would have done: close the app
+ *   global event superapp:back      the user pressed the system Back button
+ *   module SuperAppIntegrity   verify(payload, signatureBase64, keyId): boolean
+ *                              with public keys built into the app
+ *   bundle URLs with sha256=<hex>   the fetcher refuses bytes with another digest
+ *
+ * Storage failures must be reported, never answered as "missing" or
+ * "saved": the framework relies on that to avoid replacing data it could
+ * not read. Older host apps whose setItem returns nothing keep working.
  *
  * Native modules exist only on the background thread, where mini-app code
  * runs. Both adapters therefore look for their module on first use, not when
  * they are created, so they can be created while the shell renders.
  */
-import type { NetworkStatus, StorageAdapter } from './core/services.js';
+import type {
+  BackButton,
+  NetworkStatus,
+  StorageAdapter,
+} from './core/services.js';
+import type { SignatureVerifier } from './registry/SignedRegistryClient.js';
 import { MemoryStorage } from './core/storage.js';
 
 type NativeModule = Record<string, ((...args: unknown[]) => unknown) | undefined>;
@@ -55,6 +72,22 @@ function hasMethods(module: NativeModule | undefined, methods: string[]) {
 }
 
 const STORAGE_METHODS = ['getItem', 'setItem', 'removeItem'];
+
+/** A native write answers with an error message, or nothing when it worked. */
+function failIfError(result: unknown, action: string, key: string): void {
+  if (typeof result === 'string' && result.length > 0) {
+    throw new Error(`Could not ${action} "${key}" in device storage: ${result}`);
+  }
+}
+
+/** The handler's payload: Lynx passes event parameters spread or as one array. */
+function eventPayload<T>(args: unknown[]): T | undefined {
+  return (Array.isArray(args[0]) ? args[0][0] : args[0]) as T | undefined;
+}
+
+function globalEvents(): EventEmitter | undefined {
+  return lynxGlobal<LynxGlobal>('lynx')?.getJSModule?.('GlobalEventEmitter');
+}
 
 export interface NativeStorageOptions {
   /** Defaults to `SuperAppStorage`. */
@@ -96,6 +129,16 @@ export class NativeStorage implements StorageAdapter {
     if ('adapter' in target) {
       return target.adapter.get(key);
     }
+    if (typeof target.native.readItem === 'function') {
+      const result = target.native.readItem(key) as
+        | { value?: unknown; error?: unknown }
+        | null
+        | undefined;
+      if (result && typeof result.error === 'string') {
+        throw new Error(`Could not read "${key}" from device storage: ${result.error}`);
+      }
+      return typeof result?.value === 'string' ? result.value : null;
+    }
     const value = target.native.getItem!(key);
     return typeof value === 'string' ? value : null;
   }
@@ -105,7 +148,7 @@ export class NativeStorage implements StorageAdapter {
     if ('adapter' in target) {
       return target.adapter.set(key, value);
     }
-    target.native.setItem!(key, value);
+    failIfError(target.native.setItem!(key, value), 'save', key);
   }
 
   remove(key: string): Promise<void> | void {
@@ -113,7 +156,7 @@ export class NativeStorage implements StorageAdapter {
     if ('adapter' in target) {
       return target.adapter.remove(key);
     }
-    target.native.removeItem!(key);
+    failIfError(target.native.removeItem!(key), 'remove', key);
   }
 
   private resolve() {
@@ -162,19 +205,14 @@ export class NativeNetworkStatus implements NetworkStatus {
   }
 
   subscribe(listener: (online: boolean) => void): () => void {
-    const emitter = lynxGlobal<LynxGlobal>('lynx')?.getJSModule?.(
-      'GlobalEventEmitter',
-    );
+    const emitter = globalEvents();
     if (!emitter || !NativeNetworkStatus.available(this.moduleName)) {
       return () => {};
     }
     // Each subscriber compares with what it last heard, so none misses a change.
     let last = this.online();
     const handle = (...args: unknown[]) => {
-      // Lynx passes the event's parameters either spread or as one array.
-      const payload = (Array.isArray(args[0]) ? args[0][0] : args[0]) as
-        | { online?: unknown }
-        | undefined;
+      const payload = eventPayload<{ online?: unknown }>(args);
       const online =
         typeof payload?.online === 'boolean' ? payload.online : this.ask();
       this.current = online;
@@ -197,5 +235,80 @@ export class NativeNetworkStatus implements NetworkStatus {
     } catch {
       return true;
     }
+  }
+}
+
+/**
+ * Checks registry signatures in native code, with public keys built into
+ * the host app (the `SuperAppIntegrity` module). Without the module every
+ * signature is refused: a shell that asks for signed lists never silently
+ * accepts unsigned ones.
+ */
+export class NativeSignatureVerifier implements SignatureVerifier {
+  static available(moduleName = 'SuperAppIntegrity'): boolean {
+    return hasMethods(nativeModule(moduleName), ['verify']);
+  }
+
+  private readonly moduleName: string;
+
+  constructor(options: { moduleName?: string } = {}) {
+    this.moduleName = options.moduleName ?? 'SuperAppIntegrity';
+  }
+
+  verify(payload: string, signature: string, keyId: string): boolean {
+    const module = nativeModule(this.moduleName);
+    if (!module || typeof module.verify !== 'function') {
+      return false;
+    }
+    return module.verify(payload, signature, keyId) === true;
+  }
+}
+
+export interface NativeBackButtonOptions {
+  /** Defaults to `SuperAppNavigation`. */
+  moduleName?: string;
+  /** Defaults to `superapp:back`. */
+  eventName?: string;
+}
+
+/**
+ * The system Back button, as the host app reports it: the host app sends
+ * the `superapp:back` global event instead of closing, and the shell calls
+ * `exit` (the `SuperAppNavigation` module) when it has nothing to go back
+ * to. Without the module, `subscribe` does nothing and the host app keeps
+ * its own Back behaviour.
+ */
+export class NativeBackButton implements BackButton {
+  static available(moduleName = 'SuperAppNavigation'): boolean {
+    return hasMethods(nativeModule(moduleName), ['exit']);
+  }
+
+  private readonly moduleName: string;
+  private readonly eventName: string;
+
+  constructor(options: NativeBackButtonOptions = {}) {
+    this.moduleName = options.moduleName ?? 'SuperAppNavigation';
+    this.eventName = options.eventName ?? 'superapp:back';
+  }
+
+  subscribe(listener: () => void): () => void {
+    const emitter = globalEvents();
+    if (!emitter || !NativeBackButton.available(this.moduleName)) {
+      return () => {};
+    }
+    const handle = () => listener();
+    emitter.addListener(this.eventName, handle);
+    // Only now does the host app send Back here. If the shell never gets this
+    // far (it failed to load), Back keeps closing the app as usual.
+    const module = nativeModule(this.moduleName);
+    module?.setBackHandled?.(true);
+    return () => {
+      emitter.removeListener(this.eventName, handle);
+      module?.setBackHandled?.(false);
+    };
+  }
+
+  exit(): void {
+    nativeModule(this.moduleName)?.exit?.();
   }
 }

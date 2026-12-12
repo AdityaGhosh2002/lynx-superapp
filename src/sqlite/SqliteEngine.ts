@@ -58,7 +58,14 @@ export class SqliteEngine implements SqlEngine {
 
   async query(statement: SqlStatement): Promise<SqlRow[]> {
     const database = await this.open();
-    return this.execute(database, statement);
+    // SqlDatabase keeps `query` read-only. If a write gets here anyway (the
+    // engine used directly, a function with side effects), it is still saved.
+    const before = this.totalChanges(database);
+    const rows = this.execute(database, statement);
+    if (this.totalChanges(database) !== before) {
+      this.wrote();
+    }
+    return rows;
   }
 
   async run(statement: SqlStatement): Promise<number> {
@@ -77,7 +84,17 @@ export class SqliteEngine implements SqlEngine {
       }
       database.run('COMMIT');
     } catch (error) {
-      database.run('ROLLBACK');
+      try {
+        database.run('ROLLBACK');
+      } catch (rollbackError) {
+        // The statement's error is what the caller needs; keep both.
+        throw Object.assign(
+          new Error(
+            `${error instanceof Error ? error.message : String(error)} (and the rollback failed)`,
+          ),
+          { cause: error, rollbackError },
+        );
+      }
       throw error;
     }
     this.wrote();
@@ -128,6 +145,12 @@ export class SqliteEngine implements SqlEngine {
     } finally {
       compiled.reset();
     }
+  }
+
+  /** Rows changed since the database was opened, by any statement. */
+  private totalChanges(database: SqlJsDatabase): number {
+    const [row] = this.execute(database, { sql: 'SELECT total_changes() AS n' });
+    return typeof row?.n === 'number' ? row.n : 0;
   }
 
   /** The compiled form of `sql`, from the cache when it has been seen before. */

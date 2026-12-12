@@ -25,7 +25,7 @@ function setup(decorators = []) {
       notifier: { notify: (message, from) => toasts.push({ message, from }) },
       catalog: {
         list: () => [
-          { id: 'snake', name: 'Snake', modes: ['embedded'], permissions: [], tags: ['game'], url: 'http://host/snake.bundle' },
+          { id: 'snake', name: 'Snake', description: 'A game', version: '1.0.0', color: '#0a0', modes: ['embedded'], permissions: [], tags: ['game'], url: 'http://host/snake.bundle' },
         ],
       },
       sql: new SqlDatabase({
@@ -233,7 +233,7 @@ test('the catalog lists registered mini-apps without their bundle URLs', () => {
   const entries = dashboard.catalog.list();
 
   assert.deepEqual(entries, [
-    { id: 'snake', name: 'Snake', modes: ['embedded'], permissions: [], tags: ['game'] },
+    { id: 'snake', name: 'Snake', description: 'A game', version: '1.0.0', color: '#0a0', modes: ['embedded'], permissions: [], tags: ['game'] },
   ]);
   assert.equal('url' in entries[0], false);
 });

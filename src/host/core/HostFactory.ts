@@ -92,16 +92,20 @@ export class HostFactory {
   ) {
     this.services = services;
     this.decorators = decorators;
-    this.shell = this.build({ id: 'shell', permissions: ALL_PERMISSIONS }, false);
+    this.shell = this.build(
+      Object.freeze({ id: 'shell', permissions: ALL_PERMISSIONS }),
+      false,
+    );
   }
 
   /** The host for one mini-app, limited to the permissions in its manifest. */
   hostFor(app: Pick<MiniAppManifest, 'id' | 'permissions'>): HostApi {
-    const permissions = app.permissions ?? [];
-    const key = `${app.id}|${permissions.join(',')}`;
+    // A copy, frozen: the host must not change if the array it came from does.
+    const permissions = Object.freeze([...(app.permissions ?? [])].sort());
+    const key = JSON.stringify([app.id, permissions]);
     let host = this.hosts.get(key);
     if (!host) {
-      host = this.build({ id: app.id, permissions }, true);
+      host = this.build(Object.freeze({ id: app.id, permissions }), true);
       this.hosts.set(key, host);
     }
     return host;

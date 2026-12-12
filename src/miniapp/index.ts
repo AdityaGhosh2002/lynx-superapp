@@ -75,15 +75,25 @@ export function useSqlQuery<Row = SqlRow>(
     loading: true,
     error: null,
   });
-  // Callers pass a new array on every render; compare by content.
-  const paramsKey = JSON.stringify(params);
+  // Callers pass a new array on every render; compare by content. The key
+  // keeps each value's type and exact text, so NaN, Infinity and -0 are not
+  // turned into null the way a JSON round trip would.
+  const paramsKey = params
+    .map((value) =>
+      typeof value === 'number' && Object.is(value, -0)
+        ? 'number:-0'
+        : `${typeof value}:${String(value)}`,
+    )
+    .join('\u0000');
+  const paramsRef = useRef(params);
+  paramsRef.current = params;
 
   useEffect(() => {
     let current = true;
     let latest = 0;
     const load = () => {
       const request = ++latest;
-      host.sql.query<Row>(sql, JSON.parse(paramsKey) as SqlValue[]).then(
+      host.sql.query<Row>(sql, paramsRef.current).then(
         (rows) => {
           // A slower, older query must not replace a newer result.
           if (current && request === latest) {

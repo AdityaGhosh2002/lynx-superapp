@@ -1,6 +1,8 @@
 import type { MiniAppManifest } from '../../index.js';
 import type { StorageAdapter } from '../core/services.js';
 import type { RegistryClient, RegistryLoad } from './RegistryClient.js';
+import { registryErrorCode, validateRegistry } from './validate.js';
+import type { BundleUrlPolicy } from './validate.js';
 
 interface SavedList {
   miniapps: MiniAppManifest[];
@@ -12,6 +14,15 @@ export interface CachedRegistryClientOptions {
   key?: string;
   /** The clock, for tests. */
   now?: () => number;
+  /** Where bundles may come from; the saved copy is checked against it too. */
+  policy?: BundleUrlPolicy;
+  /**
+   * The oldest saved list to fall back to, in milliseconds since it was
+   * fetched. An older one is treated as missing, so the shell shows an
+   * error instead of mini-apps that may since have been withdrawn.
+   * Defaults to no limit.
+   */
+  maxAge?: number;
 }
 
 /**
@@ -28,6 +39,8 @@ export class CachedRegistryClient implements RegistryClient {
   private readonly storage: StorageAdapter;
   private readonly key: string;
   private readonly now: () => number;
+  private readonly policy: BundleUrlPolicy;
+  private readonly maxAge: number;
 
   constructor(
     inner: RegistryClient,
@@ -39,6 +52,8 @@ export class CachedRegistryClient implements RegistryClient {
     this.source = inner.source;
     this.key = options.key ?? 'superapp:registry';
     this.now = options.now ?? Date.now;
+    this.policy = options.policy ?? {};
+    this.maxAge = options.maxAge ?? Infinity;
   }
 
   async load(): Promise<MiniAppManifest[]> {
@@ -48,7 +63,8 @@ export class CachedRegistryClient implements RegistryClient {
   async loadWithSource(): Promise<RegistryLoad> {
     let miniapps: MiniAppManifest[];
     try {
-      miniapps = await this.inner.load();
+      // Validated before it can replace the last good copy.
+      miniapps = validateRegistry(await this.inner.load(), this.policy);
     } catch (error) {
       const saved = await this.read();
       if (!saved) {
@@ -58,6 +74,7 @@ export class CachedRegistryClient implements RegistryClient {
         ...saved,
         from: 'cache',
         error: error instanceof Error ? error.message : String(error),
+        errorCode: registryErrorCode(error),
       };
     }
 
@@ -79,11 +96,18 @@ export class CachedRegistryClient implements RegistryClient {
         return null;
       }
       const saved = JSON.parse(text) as Partial<SavedList>;
-      return Array.isArray(saved.miniapps) && typeof saved.fetchedAt === 'number'
-        ? { miniapps: saved.miniapps, fetchedAt: saved.fetchedAt }
-        : null;
+      if (
+        typeof saved.fetchedAt !== 'number' ||
+        this.now() - saved.fetchedAt > this.maxAge
+      ) {
+        return null;
+      }
+      return {
+        miniapps: validateRegistry(saved.miniapps, this.policy),
+        fetchedAt: saved.fetchedAt,
+      };
     } catch {
-      // A damaged copy is as good as none.
+      // A damaged copy, or one the current rules refuse, is as good as none.
       return null;
     }
   }

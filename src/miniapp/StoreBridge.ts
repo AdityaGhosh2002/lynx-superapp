@@ -35,6 +35,14 @@ export interface StoreBridgeOptions<S> {
  * Connects a mini-app's own store to the shell, whatever library it is built
  * with. The mini-app keeps its store private and chooses what crosses the
  * bridge. Returns a function that disconnects it.
+ *
+ * - If connecting fails part way (a missing permission, a throwing
+ *   selector), whatever was already connected is disconnected again before
+ *   the error is thrown.
+ * - Publishing does not re-enter itself: a `consume` handler that changes
+ *   the store while a publish is running does not start another publish
+ *   inside it; the store's latest state is published once that one ends.
+ *   So a selector returning a fresh object each time cannot loop.
  */
 export function bridgeStore<S>(
   host: Pick<HostApi, 'state' | 'events'>,
@@ -42,35 +50,63 @@ export function bridgeStore<S>(
   options: StoreBridgeOptions<S>,
 ): () => void {
   const disconnectors: Array<() => void> = [];
-
-  const publish = Object.entries(options.publish ?? {});
-  if (publish.length > 0) {
-    // host.state.set ignores unchanged values, so this cannot loop with `consume`.
-    const push = () => {
-      const state = store.getState();
-      for (const [key, select] of publish) {
-        host.state.set(key, select(state));
+  const disconnect = () => {
+    for (const off of disconnectors.splice(0).reverse()) {
+      try {
+        off();
+      } catch {
+        // Keep disconnecting the rest.
       }
-    };
-    push();
-    disconnectors.push(store.subscribe(push));
-  }
-
-  for (const [key, apply] of Object.entries(options.consume ?? {})) {
-    const current = host.state.get(key);
-    if (current !== undefined) {
-      apply(current);
-    }
-    disconnectors.push(host.state.subscribe(key, apply));
-  }
-
-  for (const [topic, handler] of Object.entries(options.on ?? {})) {
-    disconnectors.push(host.events.on(topic, handler));
-  }
-
-  return () => {
-    for (const disconnect of disconnectors) {
-      disconnect();
     }
   };
+
+  try {
+    const publish = Object.entries(options.publish ?? {});
+    if (publish.length > 0) {
+      let publishing = false;
+      let pending = false;
+      const push = () => {
+        if (publishing) {
+          pending = true;
+          return;
+        }
+        publishing = true;
+        try {
+          // At most a few follow-up rounds: changes made while publishing are
+          // published once more, but a store that changes on every publish
+          // cannot keep this going for ever.
+          let rounds = 0;
+          do {
+            pending = false;
+            const state = store.getState();
+            for (const [key, select] of publish) {
+              host.state.set(key, select(state));
+            }
+          } while (pending && ++rounds < 3);
+        } finally {
+          publishing = false;
+          pending = false;
+        }
+      };
+      push();
+      disconnectors.push(store.subscribe(push));
+    }
+
+    for (const [key, apply] of Object.entries(options.consume ?? {})) {
+      const current = host.state.get(key);
+      if (current !== undefined) {
+        apply(current);
+      }
+      disconnectors.push(host.state.subscribe(key, apply));
+    }
+
+    for (const [topic, handler] of Object.entries(options.on ?? {})) {
+      disconnectors.push(host.events.on(topic, handler));
+    }
+  } catch (error) {
+    disconnect();
+    throw error;
+  }
+
+  return disconnect;
 }

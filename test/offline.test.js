@@ -8,8 +8,18 @@ import { NativeNetworkStatus, NativeStorage } from '../src/host/native.ts';
 import { CachedRegistryClient } from '../src/host/registry/CachedRegistryClient.ts';
 import { StorageSnapshots } from '../src/sqlite/StorageSnapshots.ts';
 
-const APPS = [{ id: 'a', version: '1.0.0', url: 'http://x/a.bundle' }];
-const NEWER = [{ id: 'a', version: '1.1.0', url: 'http://x/a.bundle' }];
+const app = (version) => ({
+  id: 'a',
+  name: 'A',
+  description: '',
+  version,
+  color: '',
+  modes: ['route'],
+  permissions: [],
+  url: 'http://x/a.bundle',
+});
+const APPS = [app('1.0.0')];
+const NEWER = [app('1.1.0')];
 
 /** A registry that answers with whatever `next` is: a list, or an Error to throw. */
 function fakeRegistry(first) {
@@ -82,7 +92,7 @@ test('when the network fails, the saved list is used and the error kept', async 
   registry.next = new Error('offline');
   const load = await client.loadWithSource();
 
-  assert.deepEqual(load, { miniapps: APPS, from: 'cache', fetchedAt: 1000, error: 'offline' });
+  assert.deepEqual(load, { miniapps: APPS, from: 'cache', fetchedAt: 1000, error: 'offline', errorCode: 'network' });
   assert.deepEqual(await client.load(), APPS);
 });
 

@@ -59,6 +59,13 @@ export interface MiniAppManifest {
   meta?: Record<string, string>;
   /** Absolute URL of the mini-app's Lynx bundle. */
   url: string;
+  /**
+   * Digest of the bundle, as `sha256-<base64>` (the Subresource Integrity
+   * format). When present it is added to the bundle URL, and a host app
+   * that checks digests refuses a bundle whose bytes do not match, before
+   * running or keeping it. Required by `SignedRegistryClient`.
+   */
+  integrity?: string;
 }
 
 /** The registry's response body. */
