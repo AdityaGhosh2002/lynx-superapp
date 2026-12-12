@@ -340,6 +340,10 @@ The page talks out with `window.postMessage(JSON.stringify(...))`; the mini-app 
 
 A shell can keep running without a connection, on what it saw last, and catch up by itself when the connection is back.
 
+<p align="center"><a href="https://github.com/AdityaGhosh2002/superapp-demo/blob/main/docs/OFFLINE.md"><img src="https://raw.githubusercontent.com/AdityaGhosh2002/superapp-demo/main/docs/media/offline-demo.gif" width="260" alt="Recording: the demo app going offline and coming back online"></a></p>
+
+The recording above is the [demo app](https://github.com/AdityaGhosh2002/superapp-demo) on Android: restarted in airplane mode, it runs from what it saved; when the connection comes back, a mini-app that could not load offline loads by itself. The [demo's OFFLINE.md](https://github.com/AdityaGhosh2002/superapp-demo/blob/main/docs/OFFLINE.md) walks through it step by step, including the Android side.
+
 ```mermaid
 flowchart LR
   subgraph JS["Shell (lynx-superapp)"]
