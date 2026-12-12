@@ -8,6 +8,15 @@ export interface EncryptedSnapshotsOptions {
    * `refuse` fails, so nothing unencrypted is ever opened.
    */
   plain?: 'encrypt' | 'refuse';
+  /**
+   * A file that cannot be decrypted (the key is gone, or the bytes were
+   * changed): `fail` (the default) stops the engine from starting, so the
+   * file is kept for someone to recover; `reset` calls `onReset` and starts
+   * an empty database, which replaces the file at the next save.
+   */
+  unreadable?: 'fail' | 'reset';
+  /** Told when `unreadable: 'reset'` gives up on the saved database. */
+  onReset?: (error: unknown) => void;
 }
 
 /** "SAE1": a database sealed by this class, format 1. */
@@ -28,14 +37,17 @@ function startsWith(bytes: Uint8Array, prefix: number[]): boolean {
  *
  *   new EncryptedSnapshots(new StorageSnapshots(new NativeStorage()), new NativeCipher())
  *
- * The key never reaches JavaScript when the cipher is native. A file that
- * cannot be decrypted (another key, changed bytes) makes loading fail, so
- * the engine does not start on an empty database and overwrite it.
+ * The key never reaches JavaScript when the cipher is native. By default a
+ * file that cannot be decrypted (another key, changed bytes) makes loading
+ * fail, so the engine does not start on an empty database and overwrite it;
+ * `unreadable: 'reset'` starts afresh instead and says so.
  */
 export class EncryptedSnapshots implements SnapshotStore {
   private readonly inner: SnapshotStore;
   private readonly cipher: DataCipher;
   private readonly plain: 'encrypt' | 'refuse';
+  private readonly unreadable: 'fail' | 'reset';
+  private readonly onReset?: (error: unknown) => void;
 
   constructor(
     inner: SnapshotStore,
@@ -45,6 +57,8 @@ export class EncryptedSnapshots implements SnapshotStore {
     this.inner = inner;
     this.cipher = cipher;
     this.plain = options.plain ?? 'encrypt';
+    this.unreadable = options.unreadable ?? 'fail';
+    this.onReset = options.onReset;
   }
 
   async load(): Promise<Uint8Array | null> {
@@ -56,6 +70,10 @@ export class EncryptedSnapshots implements SnapshotStore {
       try {
         return await this.cipher.decrypt(stored.subarray(MAGIC.length));
       } catch (error) {
+        if (this.unreadable === 'reset') {
+          this.onReset?.(error);
+          return null;
+        }
         throw Object.assign(
           new Error(
             'The saved database could not be decrypted: it was changed, or the key is gone.',
@@ -72,7 +90,12 @@ export class EncryptedSnapshots implements SnapshotStore {
       await this.inner.save(await this.seal(stored));
       return stored;
     }
-    throw new Error('The saved database is neither encrypted nor a SQLite file.');
+    const junk = new Error('The saved database is neither encrypted nor a SQLite file.');
+    if (this.unreadable === 'reset') {
+      this.onReset?.(junk);
+      return null;
+    }
+    throw junk;
   }
 
   async save(database: Uint8Array): Promise<void> {

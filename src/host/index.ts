@@ -29,6 +29,8 @@ export type {
   StorageAdapter,
 } from './core/services.js';
 export { MemoryStorage } from './core/storage.js';
+export { EncryptedStorage } from './core/EncryptedStorage.js';
+export type { EncryptedStorageOptions, UnreadablePolicy } from './core/EncryptedStorage.js';
 export { HostDecorator } from './decorators/HostDecorator.js';
 export { traceHostCalls } from './decorators/TracingHost.js';
 export type { HostCall, HostTracer } from './decorators/TracingHost.js';

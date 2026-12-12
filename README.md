@@ -55,7 +55,7 @@ Two repositories use it:
 | `lynx-superapp/sqlite` | shells | `SqliteEngine`: SQLite running inside the app, as the engine behind `host.sql` |
 | `lynx-superapp/webview` | mini-apps | `useWebview` and keyboard scripts, for running a web page as a mini-app |
 | `lynx-superapp/config` | build | `defineShellConfig`, `defineMiniAppConfig` (Rspeedy presets) |
-| `lynx-superapp/registry` | servers | `resolveRegistry`: builds the registry response |
+| `lynx-superapp/registry` | servers | `resolveRegistry`: builds the registry response (`origin` option for HTTPS bundle URLs) |
 
 ## Architecture
 
@@ -334,7 +334,7 @@ new SqliteEngine({
 - If loading the snapshot fails, the engine refuses to start instead of starting empty and later overwriting good data.
 - `bytesToBase64` / `base64ToBytes` are exported for snapshot stores that send the file as JSON.
 
-#### Encrypting the database
+#### Encrypting data on the device
 
 `EncryptedSnapshots` is a decorator around any `SnapshotStore`. It encrypts the file before it is saved and decrypts it on load, with a `DataCipher` (`encrypt(bytes)`, `decrypt(bytes)`). `NativeCipher` hands that work to the host app's `SuperAppCrypto` module, so the key never reaches JavaScript:
 
@@ -352,9 +352,25 @@ new SqliteEngine({
 
 - The host app creates the key the first time something is encrypted and reuses it after. The [demo](https://github.com/AdityaGhosh2002/superapp-demo) keeps an AES-256-GCM key in the Android Keystore.
 - A database saved unencrypted before is encrypted the first time it loads. Pass `{ plain: 'refuse' }` to fail instead.
-- If the file cannot be decrypted (the key is gone, or the bytes were changed), loading fails and the engine does not start, the same as any unreadable snapshot. It never starts empty over the old file.
+- If the file cannot be decrypted (the key is gone, or the bytes were changed), by default loading fails and the engine does not start, the same as any unreadable snapshot. It never starts empty over the old file without being told to. Pass `{ unreadable: 'reset', onReset }` to start with an empty database instead and tell the user.
 - Without the `SuperAppCrypto` module, `NativeCipher` fails every call. Encryption you asked for is never silently skipped.
-- Only the database is encrypted. Mini-app storage (`NativeStorage`) and the saved mini-app list are not.
+`EncryptedStorage` does the same for any `StorageAdapter`, such as mini-app storage and the saved mini-app list. It encrypts each value; keys stay readable.
+
+```ts
+const storage = new EncryptedStorage(
+  new NativeStorage(),
+  new NativeCipher({ keyAlias: 'superapp-storage' }),
+  {
+    when: () => NativeStorage.available(), // pass through where data is not on the device
+    unreadable: 'reset',                   // or 'fail' (the default)
+    onReset: (error, key) => tellTheUser(key),
+  },
+);
+```
+
+- Values saved before encryption are converted the first time they are read (`plain: 'refuse'` fails instead).
+- `unreadable: 'reset'` deletes a value that cannot be decrypted, reports it, and reads it as missing. Use it when losing the data is better than an app stuck on it. The default, `fail`, throws and keeps the value.
+- Values are encoded as UTF-8 without `TextEncoder`, which Lynx may not have.
 
 It adds about 1.4 MB of JavaScript to the shell, so import it only where the engine is created, inside a `'background only'` function.
 
@@ -548,7 +564,7 @@ What this does not cover:
 
 | Pattern | Where | Why |
 |---|---|---|
-| Decorator | `PermissionGuard`, `TracingHost`, `NamespacedStorage`, base `HostDecorator`, `CachedRegistryClient`, `EncryptedSnapshots` | Add permissions, tracing, key prefixes, an offline copy and encryption without conditions inside the host |
+| Decorator | `PermissionGuard`, `TracingHost`, `NamespacedStorage`, base `HostDecorator`, `CachedRegistryClient`, `EncryptedSnapshots`, `EncryptedStorage` | Add permissions, tracing, key prefixes, an offline copy and encryption without conditions inside the host |
 | Factory | `HostFactory` | One place assembles each caller's host stack |
 | Facade | `BaseHost` | One `HostApi` over many services |
 | Observer | `EventBus`, `StateStore`, `SqlDatabase.subscribe`, `RegistrySync` | Mini-apps react to each other without references |
@@ -575,20 +591,20 @@ The demo and examples repositories depend on the published package. To try a loc
 npm install ../lynx-superapp --install-links
 ```
 
-`--install-links` makes npm copy the package instead of linking it, so the app resolves `@lynx-js/react` from its own `node_modules`. Run it again after each change, and `npm install lynx-superapp@^0.4.0` to return to the published version.
+`--install-links` makes npm copy the package instead of linking it, so the app resolves `@lynx-js/react` from its own `node_modules`. Run it again after each change, and `npm install lynx-superapp@^0.5.0` to return to the published version.
 
 ## Tests
 
 ```sh
 npm install
-npm test        # 113 tests, Node's built-in runner
+npm test        # 121 tests, Node's built-in runner
 ```
 
 They cover the host stack and permissions, `SqlDatabase`, `SqliteEngine` (including opening a saved snapshot with Node's own `node:sqlite`), the store bridge with Redux- and Zustand-shaped stores, the web view scripts, offline behaviour, signed registries with a real P-256 key, preloading, and database encryption, including a round trip through the real SQLite engine. [test/hardening.test.js](test/hardening.test.js) holds one regression per defect found in the December 2026 review. The tests import the TypeScript source directly and need Node 24 or newer.
 
 ## Changes
 
-See [CHANGELOG.md](CHANGELOG.md), including how to move from 0.2 to 0.3. 0.4 adds features only.
+See [CHANGELOG.md](CHANGELOG.md), including how to move from 0.2 to 0.3. 0.4 and 0.5 add features only.
 
 ## Licence
 
@@ -603,4 +619,5 @@ Apache-2.0. See [LICENSE](LICENSE). The SQLite engine uses [sql.js](https://gith
 - Offline support covers mini-apps opened or preloaded on the device. Nothing syncs device data back to a server: with `NativeStorage` the data lives on that one phone.
 - `SqliteEngine` saves the whole database as one snapshot; it is not safe for several processes writing the same database.
 - No telemetry is built in. `traceHostCalls` and `RegistryState.errorCode` are the hooks to build it on.
+- Dependencies: `npm audit` reports 12 moderate findings, all one advisory chain in `css-what` (below 8.1.0), pulled in by the Lynx build plugins through cssnano and svgo. It runs only at build time, on your own stylesheets. The fix is out, but svgo does not accept it yet (svgo 4.1.0 needs `css-what ^7`), and npm's suggested fix downgrades the Lynx plugins. It is accepted until svgo moves; see [CHANGELOG.md](CHANGELOG.md).
 - iOS and HarmonyOS shells have not been built or tested. See the [demo](https://github.com/AdityaGhosh2002/superapp-demo#what-has-been-verified) for what has been verified on Android.

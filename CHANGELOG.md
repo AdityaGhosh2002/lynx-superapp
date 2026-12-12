@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.0
+
+Protects everything on the device and keeps working when a key is lost. Nothing to change when upgrading.
+
+### Encryption
+
+- `EncryptedStorage` encrypts every value of any `StorageAdapter` (mini-app storage, the saved mini-app list) with a `DataCipher` such as `NativeCipher`. Plain values saved earlier are converted on first read. `when` lets values pass through where data is not on the device (a server fallback).
+- Recovery from a lost key or damaged data: `unreadable: 'reset'` on `EncryptedStorage` and `EncryptedSnapshots` clears what cannot be decrypted, calls `onReset`, and carries on empty, instead of failing for good. `fail` stays the default.
+- `encodeUtf8`, the counterpart of `decodeUtf8`, without `TextEncoder`.
+
+### Registry
+
+- `resolveRegistry(entries, hostname, { origin })` builds bundle URLs from any origin, for example HTTPS through a proxy.
+
+### Maintenance
+
+- Development builds use Rspeedy 0.19 (Rsbuild 2.3, Rspack 2.3), which no longer prints "ObjectRef is not unref" warnings at exit ([rspack#16115](https://github.com/web-infra-dev/rspack/issues/16115)).
+- `npm audit`: 12 moderate findings remain, all [css-what](https://github.com/advisories/GHSA-4x64-245j-54h4) below 8.1.0 via `@lynx-js/react-rsbuild-plugin` → cssnano → svgo. They run at build time only, on the project's own CSS. svgo 4.1.0 still requires `css-what ^7`, and `npm audit fix --force` would downgrade the Lynx plugins, so they are accepted until svgo updates.
+
 ## 0.4.0
 
 New features. Nothing to change when upgrading.

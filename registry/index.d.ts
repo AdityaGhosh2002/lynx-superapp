@@ -11,10 +11,19 @@ export interface RegistryEntry extends Omit<MiniAppManifest, 'url'> {
   bundle?: string;
 }
 
+export interface ResolveRegistryOptions {
+  /**
+   * The origin bundles on `port` are served from. Defaults to
+   * `http://<hostname>:<port>`; give an `https://` origin in production.
+   */
+  origin?: (port: number) => string;
+}
+
 /** Builds the registry response for a client that reached the registry at `hostname`. */
 export function resolveRegistry(
   entries: RegistryEntry[],
   hostname: string,
+  options?: ResolveRegistryOptions,
 ): RegistryResponse;
 
 /** `sha256-<base64>` of the bundle bytes, for a manifest's `integrity` field. */

@@ -4,13 +4,18 @@ import { createHash, sign } from 'node:crypto';
 /**
  * Builds the registry response for a client that reached the registry at
  * `hostname`. Bundle URLs use that host name, so a phone on the LAN gets
- * LAN URLs instead of "localhost".
+ * LAN URLs instead of "localhost". `origin` changes how a port becomes an
+ * origin, for example to serve bundles over HTTPS through a proxy.
  */
-export function resolveRegistry(entries, hostname) {
+export function resolveRegistry(
+  entries,
+  hostname,
+  { origin = (port) => `http://${hostname}:${port}` } = {},
+) {
   return {
     miniapps: entries.map(({ port, bundle = 'main.lynx.bundle', ...rest }) => ({
       ...rest,
-      url: `http://${hostname}:${port}/${bundle}`,
+      url: `${origin(port)}/${bundle}`,
     })),
   };
 }
