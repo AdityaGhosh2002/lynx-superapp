@@ -21,6 +21,7 @@ export type { MiniAppViewProps } from './MiniAppView.js';
 export type {
   Caller,
   HostDecoratorFactory,
+  NetworkStatus,
   SqlEngine,
   StorageAdapter,
 } from './core/services.js';
@@ -32,6 +33,14 @@ export {
   HttpRegistryClient,
   StaticRegistryClient,
 } from './registry/RegistryClient.js';
-export type { RegistryClient } from './registry/RegistryClient.js';
-export { LazyBundleLoader } from './loader/BundleLoader.js';
+export type { RegistryClient, RegistryLoad } from './registry/RegistryClient.js';
+export { CachedRegistryClient } from './registry/CachedRegistryClient.js';
+export type { CachedRegistryClientOptions } from './registry/CachedRegistryClient.js';
+export { RegistrySync } from './core/RegistrySync.js';
+export type { RegistryState } from './core/RegistrySync.js';
+export { LazyBundleLoader, bundleUrl } from './loader/BundleLoader.js';
+
+// Working offline: adapters for native modules the host app may provide
+export { NativeNetworkStatus, NativeStorage } from './native.js';
+export type { NativeNetworkStatusOptions, NativeStorageOptions } from './native.js';
 export type { BundleLoader, MiniAppComponent } from './loader/BundleLoader.js';

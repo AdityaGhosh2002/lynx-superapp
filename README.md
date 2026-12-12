@@ -38,6 +38,7 @@ Two repositories use it:
 - [Shared state and the store bridge](#shared-state-and-the-store-bridge)
 - [The shared SQL database](#the-shared-sql-database)
 - [Running a web page as a mini-app](#running-a-web-page-as-a-mini-app)
+- [Working offline](#working-offline)
 - [Design patterns](#design-patterns)
 - [Installing](#installing)
 - [Tests](#tests)
@@ -169,6 +170,8 @@ Everything the shell can replace is a prop of `SuperAppProvider`, each with a de
 | `storage` | `StorageAdapter` | `MemoryStorage` |
 | `sql` | `SqlEngine` or a function returning one | none: `host.sql` calls fail |
 | `loader` | `BundleLoader` | `LazyBundleLoader` |
+| `network` | `NetworkStatus` | none: offline is noticed only when the registry fails. `NativeNetworkStatus` is provided. |
+| `retryInterval` | milliseconds | 15000: how often to retry the registry while offline |
 | `decorators` | `HostDecoratorFactory[]` | none. `traceHostCalls(tracer)` is provided. |
 | `user`, `toastDuration`, `renderLoading`, `renderError` | | |
 
@@ -333,15 +336,100 @@ useHostEvent(host, 'input:key', ({ key, phase }) => page.run(keyPressScript(key,
 
 The page talks out with `window.postMessage(JSON.stringify(...))`; the mini-app talks in by running scripts. `KEYBOARD_BRIDGE_SCRIPT` turns `keyPressScript` calls into real keyboard events, so a keyboard-driven page needs no changes. The scripts are also exported as plain JavaScript from `lynx-superapp/webview/scripts`, for tests that run the page in Node.
 
+## Working offline
+
+A shell can keep running without a connection, on what it saw last, and catch up by itself when the connection is back.
+
+```mermaid
+flowchart LR
+  subgraph JS["Shell (lynx-superapp)"]
+    Sync["RegistrySync<br/>online? retry every 15 s"]
+    Cached["CachedRegistryClient"]
+    Store["NativeStorage"]
+    Net["NativeNetworkStatus"]
+    View["MiniAppView<br/>retries when back online"]
+  end
+  subgraph App["Host app (native)"]
+    SM["SuperAppStorage module<br/>files on the device"]
+    NM["SuperAppNetwork module<br/>+ superapp:network event"]
+    Fetch["Bundle fetcher<br/>network first, kept copy offline"]
+  end
+  Registry["Registry"]
+
+  Sync --> Cached
+  Cached -- "1. fetch" --> Registry
+  Cached -- "2. save / fall back" --> Store --> SM
+  Net --> NM
+  Net -- "connection back" --> Sync
+  Sync -- "generation + 1" --> View
+  View -- "lazy bundle" --> Fetch
+```
+
+What happens:
+
+1. **Starting offline.** `CachedRegistryClient` saves every mini-app list it fetches. When the registry cannot be reached it answers with the saved list, and `useSuperApp()` reports `online: false`, `registryFrom: 'cache'` and `registryFetchedAt`.
+2. **Running offline.** Mini-apps opened before load from the copy of their bundle the app kept. Data stays usable when storage and the SQL database are on the device (`NativeStorage`, `StorageSnapshots`). A mini-app never opened on this device fails to load, and the shell can say so.
+3. **Coming back.** `RegistrySync` retries every `retryInterval`, and at once when `NativeNetworkStatus` reports a connection. On success, `online` turns true, the list is replaced, and `generation` goes up by one: every `MiniAppView` that failed while offline retries by itself.
+4. **Updating.** Bundles are loaded from their URL plus `?v=<version>` (`bundleUrl`), so a mini-app whose version changed in the registry is fetched fresh, and the old one is replaced. Bump the version in the registry when you deploy a mini-app.
+
+The shell is offline in either of two cases: the device reports no connection, or the registry cannot be reached (the server is down) whatever the device says.
+
+### Setting it up in a shell
+
+```tsx
+import {
+  CachedRegistryClient,
+  HttpRegistryClient,
+  NativeNetworkStatus,
+  NativeStorage,
+  SuperAppProvider,
+} from 'lynx-superapp/host';
+import { SqliteEngine, StorageSnapshots } from 'lynx-superapp/sqlite';
+
+const registry = new CachedRegistryClient(new HttpRegistryClient(url), new NativeStorage());
+
+function createDatabase() {
+  'background only';
+  return new SqliteEngine({ snapshots: new StorageSnapshots(new NativeStorage()) });
+}
+
+<SuperAppProvider
+  registry={registry}
+  storage={new NativeStorage()}        // mini-app storage on the device
+  network={new NativeNetworkStatus()}
+  sql={createDatabase}
+>
+```
+
+```tsx
+const { online, registryFetchedAt } = useSuperApp();
+{!online && <text>Offline: showing mini-apps as of {new Date(registryFetchedAt!).toLocaleTimeString()}</text>}
+```
+
+`NativeStorage` and `NativeNetworkStatus` look for their native module on first use, not when created, because Lynx also renders the shell on its main thread, where native modules do not exist. Without the modules (for example in Lynx Explorer), `NativeStorage` uses its `fallback` (default: memory) and `NativeNetworkStatus` always reports online.
+
+### What the host app implements
+
+The framework cannot keep files or watch the network from JavaScript, so the native app provides three things. The [demo's Android app](https://github.com/AdityaGhosh2002/superapp-demo/tree/main/android) is a complete example.
+
+| | Name | Contract |
+|---|---|---|
+| Native module | `SuperAppStorage` | `getItem(key): string \| null`, `setItem(key, value)`, `removeItem(key)`, synchronous, values kept on the device |
+| Native module | `SuperAppNetwork` | `isOnline(): boolean` |
+| Global event | `superapp:network` | sent with `{ online: boolean }` whenever the connection changes |
+| Bundle fetcher | | fetch over the network first; keep every bundle fetched; when the network fails, answer with the kept copy |
+
+On Android, the modules are `LynxModule` subclasses with `@LynxMethod` methods, registered with `LynxEnv.inst().registerModule(name, Class, param)`; the event is sent with `LynxView.sendGlobalEvent`; and the fetcher is whatever the app passes to `LynxViewBuilder` for lazy bundles.
+
 ## Design patterns
 
 | Pattern | Where | Why |
 |---|---|---|
-| Decorator | `PermissionGuard`, `TracingHost`, `NamespacedStorage`, base `HostDecorator` | Add permissions, tracing and key prefixes without conditions inside the host |
+| Decorator | `PermissionGuard`, `TracingHost`, `NamespacedStorage`, base `HostDecorator`, `CachedRegistryClient` | Add permissions, tracing, key prefixes and an offline copy without conditions inside the host |
 | Factory | `HostFactory` | One place assembles each caller's host stack |
 | Facade | `BaseHost` | One `HostApi` over many services |
-| Observer | `EventBus`, `StateStore`, `SqlDatabase.subscribe` | Mini-apps react to each other without references |
-| Strategy | `RegistryClient`, `BundleLoader`, `StorageAdapter`, `SqlEngine`, `SnapshotStore` | The shell swaps how things are done |
+| Observer | `EventBus`, `StateStore`, `SqlDatabase.subscribe`, `RegistrySync` | Mini-apps react to each other without references |
+| Strategy | `RegistryClient`, `BundleLoader`, `StorageAdapter`, `SqlEngine`, `SnapshotStore`, `NetworkStatus` | The shell swaps how things are done |
 | Adapter | `bridgeStore` | Any store library fits the host's state and events |
 
 SOLID, briefly: `HostApi` is composed of small interfaces (`HostEvents`, `HostSql`, ...), and hooks take `Pick<HostApi, 'sql'>`-style arguments, so code depends only on what it uses. `SuperAppProvider` is the composition root, the one place concrete classes are chosen; everything else depends on the interfaces in `src/host/core/services.ts`. New behaviour arrives as a new decorator or strategy rather than as an edit to an existing class.
@@ -384,4 +472,5 @@ Apache-2.0. See [LICENSE](LICENSE). The SQLite engine uses [sql.js](https://gith
 - Shared SQL has no per-table permissions: a mini-app with `sql` can read and write every table.
 - `SqliteEngine` keeps the whole database in memory and saves the whole file, which suits small databases (a few MB). sql.js's asm.js build is deprecated upstream in favour of WebAssembly, which Lynx's runtime does not offer; the version is pinned for that reason.
 - Shared state lives in memory and is lost when the shell closes. Use storage or SQL for anything that must last.
+- Offline support covers mini-apps already opened on the device. There is no prefetching of mini-apps never opened, and nothing syncs device data back to a server: with `NativeStorage` the data lives on that one phone.
 - iOS and HarmonyOS shells have not been built or tested. See the [demo](https://github.com/AdityaGhosh2002/superapp-demo#what-has-been-verified) for what has been verified on Android.

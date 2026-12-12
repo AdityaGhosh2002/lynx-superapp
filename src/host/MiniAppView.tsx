@@ -1,4 +1,4 @@
-import { Component, Suspense, useState } from '@lynx-js/react';
+import { Component, Suspense, useEffect, useState } from '@lynx-js/react';
 import type { ComponentType, ReactNode } from 'react';
 
 import type { EmbedProps, MiniAppManifest, MiniAppMode } from '../index.js';
@@ -8,6 +8,7 @@ import { useSuperApp } from './SuperApp.js';
 interface BoundaryProps {
   fallback: ReactNode;
   children: ReactNode;
+  onError?: () => void;
 }
 
 /** Keeps a mini-app that fails to load or crashes from taking the shell down. */
@@ -16,6 +17,10 @@ class Boundary extends Component<BoundaryProps, { failed: boolean }> {
 
   static getDerivedStateFromError(): { failed: boolean } {
     return { failed: true };
+  }
+
+  override componentDidCatch(): void {
+    this.props.onError?.();
   }
 
   override render(): ReactNode {
@@ -72,14 +77,24 @@ export function MiniAppView({
   loading,
   renderError,
 }: MiniAppViewProps) {
-  const { loader, hostFor, ui } = useSuperApp();
+  const { loader, hostFor, ui, generation } = useSuperApp();
   const [attempt, setAttempt] = useState(0);
+  // The generation in which this mini-app last failed, or null.
+  const [failedIn, setFailedIn] = useState<number | null>(null);
   const Remote = loader.load(app);
 
   const retry = () => {
     loader.evict(app);
+    setFailedIn(null);
     setAttempt((n) => n + 1);
   };
+
+  // Back online: try again whatever failed while offline.
+  useEffect(() => {
+    if (failedIn !== null && failedIn !== generation) {
+      retry();
+    }
+  }, [generation, failedIn]);
 
   const errorUi = renderError
     ? renderError(retry)
@@ -88,7 +103,11 @@ export function MiniAppView({
     loading !== undefined ? loading : (ui.renderLoading?.(app) ?? null);
 
   return (
-    <Boundary key={attempt} fallback={errorUi}>
+    <Boundary
+      key={attempt}
+      fallback={errorUi}
+      onError={() => setFailedIn(generation)}
+    >
       <Suspense fallback={loadingUi}>
         <Remote
           mode={mode}

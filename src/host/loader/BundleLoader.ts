@@ -2,6 +2,9 @@ import { lazy } from '@lynx-js/react';
 import type { ComponentType } from 'react';
 
 import type { MiniAppManifest, MiniAppProps } from '../../index.js';
+import { bundleUrl } from './bundleUrl.js';
+
+export { bundleUrl };
 
 export type MiniAppComponent = ComponentType<MiniAppProps>;
 
@@ -15,14 +18,14 @@ export interface BundleLoader {
 
 /**
  * Loads each mini-app from its bundle URL as a Lynx lazy bundle, on first
- * render. One component per URL, so an embedded widget and a route of the
- * same mini-app share a single download and a single module instance.
+ * render. One component per URL and version, so an embedded widget and a
+ * route of the same mini-app share a single download and module instance.
  */
 export class LazyBundleLoader implements BundleLoader {
   private readonly components = new Map<string, MiniAppComponent>();
 
   load(app: MiniAppManifest): MiniAppComponent {
-    const { url } = app;
+    const url = bundleUrl(app);
     let component = this.components.get(url);
     if (!component) {
       component = lazy(
@@ -37,6 +40,6 @@ export class LazyBundleLoader implements BundleLoader {
   }
 
   evict(app: MiniAppManifest): void {
-    this.components.delete(app.url);
+    this.components.delete(bundleUrl(app));
   }
 }

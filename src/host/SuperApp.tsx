@@ -12,10 +12,13 @@ import type { ReactNode } from 'react';
 import type { HostApi, HostUser, MiniAppManifest } from '../index.js';
 import { EventBus } from './core/EventBus.js';
 import { HostFactory } from './core/HostFactory.js';
+import { RegistrySync } from './core/RegistrySync.js';
+import type { RegistryState } from './core/RegistrySync.js';
 import { SqlDatabase } from './core/SqlDatabase.js';
 import { StateStore } from './core/StateStore.js';
 import type {
   HostDecoratorFactory,
+  NetworkStatus,
   SqlEngine,
   StorageAdapter,
 } from './core/services.js';
@@ -61,6 +64,18 @@ export interface SuperApp {
   pages: MiniAppManifest[];
   /** Fetch the registry again. */
   reload(): void;
+  /**
+   * False while the device has no connection or the registry cannot be
+   * reached. The shell keeps running on the saved list and cached bundles,
+   * and tries again until it is back.
+   */
+  online: boolean;
+  /** Where the current list came from: `network`, or `cache` (a saved copy). */
+  registryFrom?: 'network' | 'cache';
+  /** When the current list was fetched, in milliseconds since 1970. */
+  registryFetchedAt?: number;
+  /** Goes up by one each time the shell comes back online. */
+  generation: number;
   /** The shell's own, unrestricted host API: navigation, events, state, toasts. */
   host: HostApi;
   /** The host API for one mini-app, limited to its declared permissions. */
@@ -107,6 +122,13 @@ export interface SuperAppProviderProps extends MiniAppUi {
    * `host.sql` call fails.
    */
   sql?: SqlEngine | (() => SqlEngine);
+  /**
+   * The device's connection, such as `NativeNetworkStatus`. Optional: without
+   * it the shell only learns it is offline when the registry cannot be reached.
+   */
+  network?: NetworkStatus;
+  /** How often to retry the registry while offline, in milliseconds. Defaults to 15000. */
+  retryInterval?: number;
   /** How mini-app bundles are loaded. Defaults to Lynx lazy bundles by URL. */
   loader?: BundleLoader;
   /** Extra behaviour wrapped around every host, such as `traceHostCalls`. */
@@ -151,6 +173,8 @@ export function SuperAppProvider({
   user = null,
   storage,
   sql,
+  network,
+  retryInterval = 15000,
   loader,
   decorators,
   toastDuration = 2500,
@@ -158,11 +182,6 @@ export function SuperAppProvider({
   renderError,
   children,
 }: SuperAppProviderProps) {
-  const [list, setList] = useState<{
-    status: SuperApp['status'];
-    error?: string;
-    miniapps: MiniAppManifest[];
-  }>({ status: 'loading', miniapps: [] });
   const [stack, setStack] = useState<StackEntry[]>([]);
   const [toast, setToast] = useState<Toast | null>(null);
 
@@ -172,13 +191,15 @@ export function SuperAppProvider({
   const toastDurationRef = useRef(toastDuration);
   toastDurationRef.current = toastDuration;
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const miniappsRef = useRef(list.miniapps);
-  miniappsRef.current = list.miniapps;
+  const miniappsRef = useRef<MiniAppManifest[]>([]);
 
   // Composition root: the one place that picks concrete implementations.
-  const { registryClient, bundleLoader, hosts } = useMemo(
-    () => ({
-      registryClient: resolveRegistry(registry),
+  const { registryClient, registrySync, bundleLoader, hosts } = useMemo(
+    () => {
+      const registryClient = resolveRegistry(registry);
+      return {
+      registryClient,
+      registrySync: new RegistrySync(registryClient, { network, retryInterval }),
       bundleLoader: loader ?? new LazyBundleLoader(),
       hosts: new HostFactory(
         {
@@ -211,9 +232,22 @@ export function SuperAppProvider({
         },
         decorators,
       ),
-    }),
+      };
+    },
     [],
   );
+
+  const [list, setList] = useState<RegistryState>(() => registrySync.current);
+  miniappsRef.current = list.miniapps;
+
+  useEffect(() => {
+    const unsubscribe = registrySync.subscribe(setList);
+    registrySync.start();
+    return () => {
+      unsubscribe();
+      registrySync.stop();
+    };
+  }, [registrySync]);
 
   useEffect(
     () => () => {
@@ -225,20 +259,8 @@ export function SuperAppProvider({
   );
 
   const reload = useCallback(() => {
-    setList({ status: 'loading', miniapps: [] });
-    registryClient
-      .load()
-      .then((miniapps) => setList({ status: 'ready', miniapps }))
-      .catch((error: unknown) =>
-        setList({
-          status: 'error',
-          error: error instanceof Error ? error.message : String(error),
-          miniapps: [],
-        }),
-      );
-  }, [registryClient]);
-
-  useEffect(reload, [reload]);
+    void registrySync.reload();
+  }, [registrySync]);
 
   const value = useMemo<SuperApp>(() => {
     const { miniapps } = list;
@@ -252,6 +274,10 @@ export function SuperAppProvider({
       widgets: miniapps.filter((app) => app.modes.includes('embedded')),
       pages,
       reload,
+      online: list.online,
+      registryFrom: list.from,
+      registryFetchedAt: list.fetchedAt,
+      generation: list.generation,
       host: hosts.shell,
       hostFor: (app) => hosts.hostFor(app),
       loader: bundleLoader,

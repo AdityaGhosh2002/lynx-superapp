@@ -32,6 +32,17 @@ export interface StorageAdapter {
   remove(key: string): Promise<void> | void;
 }
 
+/**
+ * Whether the device has a network connection, as the platform reports it.
+ * The shell also treats itself as offline while the registry cannot be
+ * reached, whatever this says.
+ */
+export interface NetworkStatus {
+  online(): boolean;
+  /** Calls `listener` when the connection comes or goes. Returns a function that unsubscribes. */
+  subscribe(listener: (online: boolean) => void): () => void;
+}
+
 /** Knows who is signed in. */
 export interface IdentityProvider {
   current(): HostUser | null;
